@@ -16,6 +16,7 @@
 //! | WinRT | `CompositionDrawingSurface` with a D3D11 device | WARP device without GPU |
 //! | macOS / iOS | `IOSurface` set as the `CALayer` contents | — |
 //! | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | `ANativeWindow_lock` |
+//! | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS` | legacy flip, `drmModeDirtyFB` |
 //!
 //! ```no_run
 //! # fn run(window: std::rc::Rc<winit::window::Window>) -> Result<(), pixel_surface::Error> {
@@ -51,6 +52,8 @@ mod shm;
 mod android;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
+#[cfg(all(feature = "kms", target_os = "linux"))]
+mod kms;
 #[cfg(all(
     feature = "wayland",
     unix,
@@ -182,6 +185,10 @@ pub enum Error {
     UnsupportedAlpha,
     /// The handle could not be obtained from the window.
     Handle(raw_window_handle::HandleError),
+    /// The screen was given to another process, on a switch to another virtual terminal (KMS).
+    ///
+    /// Present again once it is back, which sets the mode again.
+    Lost,
     /// A native call failed.
     Platform { call: &'static str, message: String },
 }
@@ -211,6 +218,7 @@ impl fmt::Display for Error {
             }
             Self::NotSized => f.write_str("the surface must be resized before the first frame"),
             Self::UnsupportedAlpha => f.write_str("the alpha mode is not supported by this window"),
+            Self::Lost => f.write_str("the screen was given to another process"),
             Self::Handle(err) => write!(f, "{err}"),
             Self::Platform { call, message } => write!(f, "{call} failed: {message}"),
         }
@@ -242,6 +250,11 @@ pub(crate) struct Acquired {
 /// The interface each platform implements.
 pub(crate) trait Backend {
     fn format(&self) -> Format;
+
+    /// The only size the buffers can have, on a screen without windows.
+    fn native_size(&self) -> Option<(u32, u32)> {
+        None
+    }
 
     /// Drop the buffers of the previous size: the next [`Backend::acquire`] creates new ones.
     fn resize(&mut self, width: u32, height: u32) -> Result<()>;
@@ -279,7 +292,30 @@ impl<W: HasWindowHandle + HasDisplayHandle> Surface<W> {
     }
 }
 
+#[cfg(all(feature = "kms", target_os = "linux"))]
+impl Surface<()> {
+    /// A surface covering the first connected screen of a DRM device, `/dev/dri/card0` for example,
+    /// without a display server. Its size is [`Surface::native_size`].
+    ///
+    /// The process must be allowed to set the mode: no display server runs on the device, and the
+    /// process has the right to (root, or the device opened through logind or seatd). The screen
+    /// gets back what it showed when the surface is dropped.
+    pub fn from_drm(device: std::os::fd::OwnedFd) -> Result<Self> {
+        Ok(Self {
+            backend: Box::new(kms::KmsBackend::new(device)?),
+            history: DamageHistory::default(),
+            size: None,
+            _window: (),
+        })
+    }
+}
+
 impl<W> Surface<W> {
+    /// The size the buffers must have, for a screen without windows (KMS).
+    pub fn native_size(&self) -> Option<(u32, u32)> {
+        self.backend.native_size()
+    }
+
     /// The pixel format of the buffers, fixed for the lifetime of the surface.
     pub fn format(&self) -> Format {
         self.backend.format()
@@ -402,14 +438,18 @@ impl<W> Frame<'_, W> {
     /// previous frame, and be inside [`Frame::redraw`] for the other buffers to be tracked correctly.
     pub fn present_damage(self, damage: Rect) -> Result<()> {
         let damage = damage.intersect(Rect::new(0, 0, self.width, self.height));
-        self.surface.backend.present(self.index, damage)?;
+        if let Err(e) = self.surface.backend.present(self.index, damage) {
+            // The caller rendered the frame as if it were shown: the next one redraws everything.
+            self.surface.history.reset();
+            return Err(e);
+        }
         self.surface.history.presented(self.index, damage);
         Ok(())
     }
 }
 
 #[cfg_attr(
-    no_backend,
+    no_window_backend,
     expect(
         unused_variables,
         unused_imports,
