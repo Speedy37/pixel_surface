@@ -36,6 +36,8 @@ enum Pixels {
 
 pub(crate) struct X11Backend {
     pixels: Pixels,
+    /// The server has MIT-SHM 1.2, so a segment is tried at each size.
+    shm: bool,
     /// The `GetInputFocus` sent after the last `shm::PutImage`.
     pending: Option<SequenceNumber>,
     window: xproto::Window,
@@ -153,6 +155,7 @@ impl X11Backend {
             } else {
                 Pixels::Wire(Vec::new())
             },
+            shm,
             pending: None,
             window,
             gc,
@@ -276,9 +279,12 @@ impl Backend for X11Backend {
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         self.release_segment();
         self.size = (width, height);
-        if let Pixels::Wire(pixels) = &mut self.pixels {
-            *pixels = vec![0; width as usize * height as usize];
-        }
+        // A segment that failed is tried again: the failure may have been temporary.
+        self.pixels = if self.shm {
+            Pixels::Shm(None)
+        } else {
+            Pixels::Wire(vec![0; width as usize * height as usize])
+        };
         Ok(())
     }
 
@@ -287,7 +293,7 @@ impl Backend for X11Backend {
         if matches!(self.pixels, Pixels::Shm(None)) {
             match self.create_segment() {
                 Ok(segment) => self.pixels = Pixels::Shm(Some(segment)),
-                // A remote server can't map our memory.
+                // A remote server can't map our memory: over the wire until the next resize.
                 Err(_) => {
                     self.pixels =
                         Pixels::Wire(vec![0; self.size.0 as usize * self.size.1 as usize]);
