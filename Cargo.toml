@@ -1,0 +1,67 @@
+[package]
+name = "pixel_surface"
+description = "Present CPU rendered pixels to a window with as few copies as the platform allows."
+version = "0.0.1"
+edition = "2024"
+homepage = "https://github.com/DGriffin91/egui_software_backend"
+repository = "https://github.com/DGriffin91/egui_software_backend"
+license = "MIT OR Apache-2.0"
+keywords = ["framebuffer", "software", "render", "window"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["wayland", "x11"]
+wayland = ["dep:wayland-client", "dep:wayland-backend"]
+x11 = ["dep:x11rb", "dep:tiny-xlib", "dep:as-raw-xcb-connection"]
+
+[dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))'.dependencies]
+rustix = { version = "1", features = ["fs", "mm", "shm"] }
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"], optional = true }
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "dl-libxcb", "shm"], optional = true }
+tiny-xlib = { version = "0.2", default-features = false, features = ["dlopen"], optional = true }
+as-raw-xcb-connection = { version = "1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+] }
+windows = { version = "0.62", features = [
+    "Foundation_Numerics",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "UI_Core",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSObject", "NSThread"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-foundation", "IOSurfaceRef", "IOSurfaceTypes", "IOSurfaceBase"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer", "CATransaction"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-quartz-core", "NSResponder", "NSView", "NSWindow", "NSGraphics"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-quartz-core", "UIResponder", "UIView", "UIScreen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = "0.6"
+libc = "0.2"
+
+[dev-dependencies]
+winit = "0.30"

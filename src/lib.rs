@@ -1,0 +1,455 @@
+//! Present CPU rendered pixels to a window, with as few copies as each platform allows.
+//!
+//! The surface hands out its native buffers directly: the caller renders in the [`Format`] the
+//! platform scans out (BGRA everywhere but Android, which is RGBA) and honors the row [`Frame::stride`],
+//! so no conversion pass ever runs.
+//!
+//! The damage is given when the frame begins, because some platforms (Android, Windows Composition)
+//! need it before the pixels are written. The surface keeps the damage history of its buffers and
+//! returns in [`Frame::redraw`] the region that must be rendered so the buffer matches the new frame.
+//!
+//! | Platform | Modern path | Fallback |
+//! |---|---|---|
+//! | Wayland | `wl_shm` memfd buffers, `damage_buffer` | `damage` on `wl_surface` < 4 |
+//! | X11 | MIT-SHM 1.2 fd segment, `shm::PutImage` | `PutImage` over the wire |
+//! | Win32 | DIB section + `BitBlt` | — |
+//! | WinRT | `CompositionDrawingSurface` with a D3D11 device | WARP device without GPU |
+//! | macOS / iOS | `IOSurface` set as the `CALayer` contents | — |
+//! | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | `ANativeWindow_lock` |
+//!
+//! ```no_run
+//! # fn run(window: std::rc::Rc<winit::window::Window>) -> Result<(), pixel_surface::Error> {
+//! use pixel_surface::{Alpha, Rect, Surface};
+//! let mut surface = Surface::new(window, Alpha::Opaque)?;
+//! surface.resize(640, 480)?;
+//! let mut frame = surface.begin(Some(Rect::new(10, 10, 100, 100)))?;
+//! let redraw = frame.redraw();
+//! let stride = frame.stride();
+//! let pixels = frame.pixels_mut();
+//! for y in redraw.y..redraw.bottom() {
+//!     pixels[(y * stride + redraw.x) as usize..(y * stride + redraw.right()) as usize].fill(0xff_00_00_ff);
+//! }
+//! frame.present()?;
+//! # Ok(()) }
+//! ```
+
+#![allow(unsafe_code, reason = "This crate wraps the native windowing APIs")]
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "Every error is a failure of the platform, described by `Error`"
+)]
+
+mod damage;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple;
+#[cfg(all(
+    feature = "wayland",
+    unix,
+    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+))]
+mod wayland;
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+mod winrt;
+#[cfg(all(
+    feature = "x11",
+    unix,
+    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+))]
+mod x11;
+
+use core::fmt;
+
+pub use raw_window_handle;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+use damage::DamageHistory;
+
+/// The order of the color channels of a pixel in memory.
+///
+/// A pixel is a `u32`, so in a little endian register [`Format::Bgra8`] reads `0xAARRGGBB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Bytes `[b, g, r, a]`.
+    Bgra8,
+    /// Bytes `[r, g, b, a]`.
+    Rgba8,
+}
+
+/// How the compositor reads the alpha channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alpha {
+    /// The alpha channel is ignored: the window is opaque.
+    Opaque,
+    /// The color channels are premultiplied by the alpha channel, which blends the window over what
+    /// is behind it.
+    ///
+    /// The window itself must be created transparent (a 32 bits visual on X11, the
+    /// `WS_EX_NOREDIRECTIONBITMAP` style on Win32).
+    Premultiplied,
+}
+
+/// A rectangle of pixels in the buffer, `x` and `y` being the top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub const fn right(&self) -> u32 {
+        self.x + self.width
+    }
+
+    pub const fn bottom(&self) -> u32 {
+        self.y + self.height
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// The bounding box of both rectangles, an empty rectangle being ignored.
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
+    }
+
+    /// The part of `self` inside `other`, possibly empty.
+    #[must_use]
+    pub fn intersect(self, other: Self) -> Self {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = self.right().min(other.right());
+        let bottom = self.bottom().min(other.bottom());
+        if right <= x || bottom <= y {
+            return Self::default();
+        }
+        Self::new(x, y, right - x, bottom - y)
+    }
+}
+
+/// Identifies one of the buffers of a surface, until the next [`Surface::resize`].
+///
+/// Renderers that cache state per buffer key it by this id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BufferId(pub u8);
+
+#[derive(Debug)]
+pub enum Error {
+    /// The window or display handle is of a platform this crate does not support.
+    UnsupportedHandle,
+    /// The surface size is zero or larger than the platform allows.
+    InvalidSize { width: u32, height: u32 },
+    /// [`Surface::begin`] was called before [`Surface::resize`].
+    NotSized,
+    /// The requested [`Alpha`] mode is not available for this window.
+    UnsupportedAlpha,
+    /// The handle could not be obtained from the window.
+    Handle(raw_window_handle::HandleError),
+    /// A native call failed.
+    Platform { call: &'static str, message: String },
+}
+
+impl Error {
+    #[cfg_attr(
+        not(any(unix, windows)),
+        expect(
+            dead_code,
+            reason = "Only the platform backends report native failures"
+        )
+    )]
+    pub(crate) fn platform(call: &'static str, message: impl fmt::Display) -> Self {
+        Self::Platform {
+            call,
+            message: message.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedHandle => f.write_str("unsupported window or display handle"),
+            Self::InvalidSize { width, height } => {
+                write!(f, "invalid surface size {width}x{height}")
+            }
+            Self::NotSized => f.write_str("the surface must be resized before the first frame"),
+            Self::UnsupportedAlpha => f.write_str("the alpha mode is not supported by this window"),
+            Self::Handle(err) => write!(f, "{err}"),
+            Self::Platform { call, message } => write!(f, "{call} failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<raw_window_handle::HandleError> for Error {
+    fn from(err: raw_window_handle::HandleError) -> Self {
+        Self::Handle(err)
+    }
+}
+
+pub type Result<T, E = Error> = core::result::Result<T, E>;
+
+/// A native buffer, ready to be written.
+pub(crate) struct Acquired {
+    /// The index of the buffer in the backend, `< MAX_BUFFERS`.
+    pub index: u8,
+    pub ptr: *mut u32,
+    /// In pixels.
+    pub stride: u32,
+    /// The region the backend requires to redraw, when it tracks the contents itself (Android copies
+    /// back the previous frame and may grow the damage). `None` lets the [`DamageHistory`] decide.
+    pub redraw: Option<Rect>,
+}
+
+/// The interface each platform implements.
+pub(crate) trait Backend {
+    fn format(&self) -> Format;
+
+    /// Drop the buffers of the previous size: the next [`Backend::acquire`] creates new ones.
+    fn resize(&mut self, width: u32, height: u32) -> Result<()>;
+
+    /// Get a buffer the compositor is done with. `damage` is the part the caller is going to change.
+    fn acquire(&mut self, damage: Rect) -> Result<Acquired>;
+
+    /// Show the acquired buffer, the pixels outside `damage` being the same as the previously shown buffer.
+    fn present(&mut self, index: u8, damage: Rect) -> Result<()>;
+}
+
+/// The most buffers a backend allocates, enough for a compositor that holds two of them.
+pub(crate) const MAX_BUFFERS: usize = 4;
+
+/// A window that shows CPU rendered pixels.
+///
+/// `W` is kept alive as long as the surface, which holds raw pointers into it.
+pub struct Surface<W> {
+    backend: Box<dyn Backend>,
+    history: DamageHistory,
+    size: Option<(u32, u32)>,
+    // Dropped after `backend`.
+    _window: W,
+}
+
+impl<W: HasWindowHandle + HasDisplayHandle> Surface<W> {
+    pub fn new(window: W, alpha: Alpha) -> Result<Self> {
+        let backend = new_backend(&window, alpha)?;
+        Ok(Self {
+            backend,
+            history: DamageHistory::default(),
+            size: None,
+            _window: window,
+        })
+    }
+}
+
+impl<W> Surface<W> {
+    /// The pixel format of the buffers, fixed for the lifetime of the surface.
+    pub fn format(&self) -> Format {
+        self.backend.format()
+    }
+
+    /// Set the size of the buffers in physical pixels, a no-op if it did not change.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        if self.size == Some((width, height)) {
+            return Ok(());
+        }
+        if width == 0 || height == 0 || width > i16::MAX as u32 || height > i16::MAX as u32 {
+            return Err(Error::InvalidSize { width, height });
+        }
+        self.backend.resize(width, height)?;
+        self.history.reset();
+        self.size = Some((width, height));
+        Ok(())
+    }
+
+    /// Forget the contents of the buffers: the next frame redraws everything.
+    ///
+    /// Call it when the shown pixels were lost outside of this crate, like an X11 expose event.
+    pub fn invalidate(&mut self) {
+        self.history.reset();
+    }
+
+    /// Start a frame where `damage` (everything when `None`) changes.
+    pub fn begin(&mut self, damage: Option<Rect>) -> Result<Frame<'_, W>> {
+        let (width, height) = self.size.ok_or(Error::NotSized)?;
+        let full = Rect::new(0, 0, width, height);
+        let damage = damage.map_or(full, |damage| damage.intersect(full));
+        let acquired = self.backend.acquire(damage)?;
+        let age = self.history.age(acquired.index);
+        let redraw = acquired
+            .redraw
+            .unwrap_or_else(|| self.history.redraw(acquired.index, damage, full))
+            .intersect(full);
+        Ok(Frame {
+            surface: self,
+            index: acquired.index,
+            ptr: acquired.ptr,
+            stride: acquired.stride,
+            width,
+            height,
+            age,
+            redraw,
+        })
+    }
+}
+
+/// A buffer being written, shown by [`Frame::present`] or dropped unshown.
+pub struct Frame<'a, W> {
+    surface: &'a mut Surface<W>,
+    index: u8,
+    ptr: *mut u32,
+    stride: u32,
+    width: u32,
+    height: u32,
+    age: u8,
+    redraw: Rect,
+}
+
+impl<W> Frame<'_, W> {
+    pub fn id(&self) -> BufferId {
+        BufferId(self.index)
+    }
+
+    /// How many frames ago this buffer was shown, 0 when its contents are undefined.
+    pub fn age(&self) -> u8 {
+        self.age
+    }
+
+    /// The region to render: the damage, grown by what changed since this buffer was last shown.
+    ///
+    /// The pixels outside of it already hold the previous frame.
+    pub fn redraw(&self) -> Rect {
+        self.redraw
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The distance between two rows, in pixels.
+    pub fn stride(&self) -> u32 {
+        self.stride
+    }
+
+    pub fn format(&self) -> Format {
+        self.surface.backend.format()
+    }
+
+    fn len(&self) -> usize {
+        (self.height - 1) as usize * self.stride as usize + self.width as usize
+    }
+
+    pub fn pixels(&self) -> &[u32] {
+        // SAFETY: the backend keeps the buffer mapped and unused by the compositor until `present`,
+        // and `len` stays in the `stride * height` pixels it allocated.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len()) }
+    }
+
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        // SAFETY: see `pixels`, the frame borrowing the surface mutably.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len()) }
+    }
+
+    /// Show the frame, [`Frame::redraw`] being the changed region.
+    pub fn present(self) -> Result<()> {
+        let redraw = self.redraw;
+        self.present_damage(redraw)
+    }
+
+    /// Show the frame where only `damage` changed. It must cover every pixel that differs from the
+    /// previous frame, and be inside [`Frame::redraw`] for the other buffers to be tracked correctly.
+    pub fn present_damage(self, damage: Rect) -> Result<()> {
+        let damage = damage.intersect(Rect::new(0, 0, self.width, self.height));
+        self.surface.backend.present(self.index, damage)?;
+        self.surface.history.presented(self.index, damage);
+        Ok(())
+    }
+}
+
+#[cfg_attr(
+    not(any(unix, windows)),
+    expect(
+        unused_variables,
+        reason = "The handles are unused on platforms without a backend"
+    )
+)]
+fn new_backend(
+    window: &(impl HasWindowHandle + HasDisplayHandle),
+    alpha: Alpha,
+) -> Result<Box<dyn Backend>> {
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+    let window_handle = window.window_handle()?.as_raw();
+    let display_handle = window.display_handle()?.as_raw();
+    match (window_handle, display_handle) {
+        #[cfg(all(
+            feature = "wayland",
+            unix,
+            not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+        ))]
+        (RawWindowHandle::Wayland(w), RawDisplayHandle::Wayland(d)) => {
+            Ok(Box::new(wayland::WaylandBackend::new(w, d, alpha)?))
+        }
+        #[cfg(all(
+            feature = "x11",
+            unix,
+            not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+        ))]
+        (RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_), _) => Ok(Box::new(
+            x11::X11Backend::new(window_handle, display_handle, alpha)?,
+        )),
+        #[cfg(windows)]
+        (RawWindowHandle::Win32(w), _) => match alpha {
+            Alpha::Opaque => Ok(Box::new(win32::Win32Backend::new(w)?)),
+            Alpha::Premultiplied => Ok(Box::new(winrt::CompositionBackend::for_hwnd(w)?)),
+        },
+        #[cfg(windows)]
+        (RawWindowHandle::WinRt(w), _) => Ok(Box::new(winrt::CompositionBackend::for_core_window(
+            w, alpha,
+        )?)),
+        #[cfg(target_os = "macos")]
+        (RawWindowHandle::AppKit(w), _) => {
+            Ok(Box::new(apple::AppleBackend::new(w.ns_view, alpha)?))
+        }
+        #[cfg(target_os = "ios")]
+        (RawWindowHandle::UiKit(w), _) => Ok(Box::new(apple::AppleBackend::new(w.ui_view, alpha)?)),
+        #[cfg(target_os = "android")]
+        (RawWindowHandle::AndroidNdk(w), _) => {
+            Ok(Box::new(android::AndroidBackend::new(w, alpha)?))
+        }
+        _ => Err(Error::UnsupportedHandle),
+    }
+}
