@@ -448,7 +448,7 @@ fn new_backend(
         (RawWindowHandle::UiKit(w), _) => Ok(Box::new(apple::AppleBackend::new(w.ui_view, alpha)?)),
         #[cfg(target_os = "android")]
         (RawWindowHandle::AndroidNdk(w), _) => {
-            Ok(Box::new(android::AndroidBackend::new(w, alpha)?))
+            Ok(Box::new(android::AndroidBackend::new(w, alpha)))
         }
         _ => Err(Error::UnsupportedHandle),
     }
