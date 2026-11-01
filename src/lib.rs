@@ -88,8 +88,7 @@ pub enum Alpha {
     /// The color channels are premultiplied by the alpha channel, which blends the window over what
     /// is behind it.
     ///
-    /// The window itself must be created transparent (a 32 bits visual on X11, the
-    /// `WS_EX_NOREDIRECTIONBITMAP` style on Win32).
+    /// The window itself must be created transparent (a 32 bits visual on X11).
     Premultiplied,
 }
 

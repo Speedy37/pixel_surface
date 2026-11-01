@@ -131,6 +131,11 @@ unsafe fn function<F: Copy>(symbol: NonNull<c_void>) -> F {
     unsafe { core::mem::transmute_copy(&symbol) }
 }
 
+/// The renderer writes the pixels, and reads them back to blend: a buffer only written could be
+/// mapped uncached, and those reads be very slow.
+const CPU_USAGE: u64 = AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0
+    | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN.0;
+
 enum BufferState {
     /// Usable once the fence signals.
     Free(Option<OwnedFd>),
@@ -228,7 +233,7 @@ impl ControlBackend {
             height: self.size.1,
             layers: 1,
             format: self.format.0,
-            usage: AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0
+            usage: CPU_USAGE
                 | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY.0
                 | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0,
             stride: 0,
@@ -275,7 +280,7 @@ impl Backend for ControlBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
         self.collect_releases();
         let free = |buffers: &[(NonNull<AHardwareBuffer>, BufferState)]| {
             buffers
@@ -310,20 +315,16 @@ impl Backend for ControlBackend {
         let state = &mut self.buffers[index].1;
         if let BufferState::Free(fence) = core::mem::replace(state, BufferState::Locked) {
             let fence = fence.map_or(-1, OwnedFd::into_raw_fd);
-            let rect = ARect {
-                left: damage.x as i32,
-                top: damage.y as i32,
-                right: damage.right() as i32,
-                bottom: damage.bottom() as i32,
-            };
             let mut ptr = null_mut();
-            // SAFETY: the lock waits for the fence and takes it, `rect` is a hint of what changes.
+            // The whole buffer: the redraw region, which grows the damage by what this buffer missed,
+            // is only known once the buffer is chosen.
+            // SAFETY: the lock waits for the fence and takes it.
             let status = unsafe {
                 (self.api.lock)(
                     buffer.as_ptr(),
-                    AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0,
+                    CPU_USAGE,
                     fence,
-                    &rect,
+                    core::ptr::null(),
                     &mut ptr,
                 )
             };
@@ -349,7 +350,7 @@ impl Backend for ControlBackend {
         unsafe { (self.api.unlock)(buffer.as_ptr(), &mut fence) };
         // SAFETY: the unlock returns a fence we own, -1 for none.
         *state = BufferState::Free((fence >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fence) }));
-        self.acquire(damage)
+        self.acquire(_damage)
     }
 
     fn present(&mut self, index: u8, damage: Rect) -> Result<()> {

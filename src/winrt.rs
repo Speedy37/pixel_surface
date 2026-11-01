@@ -95,9 +95,11 @@ impl CompositionBackend {
         let desktop: ICompositorDesktopInterop = compositor
             .cast()
             .map_err(win_err("ICompositorDesktopInterop"))?;
+        // On top of the redirection surface of the window, which would hide the visual unless the
+        // window has the `WS_EX_NOREDIRECTIONBITMAP` style, that winit doesn't set for transparency.
         // SAFETY: the window outlives the surface.
         let target =
-            unsafe { desktop.CreateDesktopWindowTarget(HWND(window.hwnd.get() as _), false) }
+            unsafe { desktop.CreateDesktopWindowTarget(HWND(window.hwnd.get() as _), true) }
                 .map_err(win_err("CreateDesktopWindowTarget"))?;
         let visual = Self::create_visual(&compositor)?;
         target.SetRoot(&visual).map_err(win_err("SetRoot"))?;

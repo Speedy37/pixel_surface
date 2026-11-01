@@ -13,7 +13,7 @@ use raw_window_handle::{WaylandDisplayHandle, WaylandWindowHandle};
 use rustix::mm::{MapFlags, ProtFlags};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy as _, QueueHandle,
-    backend::{Backend as WlBackend, ObjectId},
+    backend::{Backend as WlBackend, ObjectId, WaylandError},
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool, wl_surface},
 };
@@ -94,11 +94,17 @@ impl WaylandBackend {
         })
     }
 
+    /// Send the requests, those that don't fit in the socket being sent at the next flush.
+    fn flush(&self) -> Result<()> {
+        match self.conn.flush() {
+            Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+            result => result.map_err(|e| Error::platform("wl_display_flush", e)),
+        }
+    }
+
     /// Handle the releases already sent by the compositor, without blocking.
     fn poll_releases(&mut self) -> Result<()> {
-        self.conn
-            .flush()
-            .map_err(|e| Error::platform("wl_display_flush", e))?;
+        self.flush()?;
         if let Some(guard) = self.conn.prepare_read() {
             // `WouldBlock` when nothing arrived.
             let _ = guard.read();
@@ -202,9 +208,7 @@ impl Backend for WaylandBackend {
             self.surface.damage(0, 0, i32::MAX, i32::MAX);
         }
         self.surface.commit();
-        self.conn
-            .flush()
-            .map_err(|e| Error::platform("wl_display_flush", e))
+        self.flush()
     }
 }
 
