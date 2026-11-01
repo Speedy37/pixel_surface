@@ -156,9 +156,11 @@ impl Rect {
     }
 }
 
-/// Identifies one of the buffers of a surface, until the next [`Surface::resize`].
+/// Identifies the contents of one of the buffers of a surface, until the next [`Surface::resize`].
 ///
-/// Renderers that cache state per buffer key it by this id.
+/// Renderers that cache state per buffer key it by this id. A platform that copies the previous
+/// frame into the buffer it hands out (`ANativeWindow_lock`) has a single id, whatever the number of
+/// buffers it rotates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u8);
 
@@ -339,7 +341,8 @@ impl<W> Frame<'_, W> {
         BufferId(self.index)
     }
 
-    /// How many frames ago this buffer was shown, 0 when its contents are undefined.
+    /// How many frames old the contents of this buffer are, 0 when they are undefined: 1 when they
+    /// are the previous frame, even if the platform copied it into another buffer.
     pub fn age(&self) -> u8 {
         self.age
     }
