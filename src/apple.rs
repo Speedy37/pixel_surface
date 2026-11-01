@@ -6,6 +6,7 @@
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use std::time::{Duration, Instant};
 
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{
@@ -22,9 +23,14 @@ use crate::{Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result};
 /// `'BGRA'`
 const PIXEL_FORMAT_BGRA: i32 = i32::from_be_bytes(*b"BGRA");
 
+/// How long to wait for the window server to release a buffer.
+const WAIT_FOR_RELEASE: Duration = Duration::from_millis(100);
+
 struct Buffer {
     surface: CFRetained<IOSurfaceRef>,
     locked: bool,
+    /// The frame at which it was last shown, 0 for never.
+    shown_at: u64,
 }
 
 impl Buffer {
@@ -50,6 +56,8 @@ pub(crate) struct AppleBackend {
     buffers: Vec<Buffer>,
     /// The buffer that is the contents of the layer.
     shown: Option<usize>,
+    /// The frames shown.
+    frame: u64,
     size: (u32, u32),
     layer: Retained<CALayer>,
     root: Retained<CALayer>,
@@ -84,6 +92,7 @@ impl AppleBackend {
         Ok(Self {
             buffers: Vec::new(),
             shown: None,
+            frame: 0,
             size: (0, 0),
             layer,
             root,
@@ -123,6 +132,7 @@ impl AppleBackend {
         Ok(Buffer {
             surface,
             locked: false,
+            shown_at: 0,
         })
     }
 }
@@ -162,13 +172,23 @@ impl Backend for AppleBackend {
                 self.buffers.push(self.create_buffer()?);
                 self.buffers.len() - 1
             }
-            None => loop {
-                // The window server holds every buffer for less than a refresh.
-                std::thread::sleep(std::time::Duration::from_micros(500));
-                if let Some(index) = free(&self.buffers, self.shown) {
-                    break index;
+            None => {
+                // The window server holds a buffer for less than a refresh, but may keep them longer
+                // when the window is hidden: then, the least recently shown is overwritten.
+                let start = Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_micros(500));
+                    if let Some(index) = free(&self.buffers, self.shown) {
+                        break index;
+                    }
+                    if start.elapsed() > WAIT_FOR_RELEASE {
+                        break (0..self.buffers.len())
+                            .filter(|&i| Some(i) != self.shown)
+                            .min_by_key(|&i| self.buffers[i].shown_at)
+                            .expect("MAX_BUFFERS > 1");
+                    }
                 }
-            },
+            }
         };
         let buffer = &mut self.buffers[index];
         if !buffer.locked {
@@ -200,6 +220,8 @@ impl Backend for AppleBackend {
         // SAFETY: an `IOSurface` is a valid layer contents.
         unsafe { self.layer.setContents(Some(contents)) };
         CATransaction::commit();
+        self.frame += 1;
+        buffer.shown_at = self.frame;
         self.shown = Some(index as usize);
         Ok(())
     }
