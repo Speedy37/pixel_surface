@@ -21,7 +21,7 @@ kms = ["dep:drm", "dep:drm-ffi"]
 [dependencies]
 raw-window-handle = "0.6"
 
-[target.'cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))'.dependencies]
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios", target_os = "redox"))))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "mm", "shm"] }
 wayland-client = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"], optional = true }
@@ -62,6 +62,23 @@ objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
 objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "libc", "objc2", "objc2-core-foundation", "IOSurfaceRef", "IOSurfaceTypes", "IOSurfaceBase"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer", "CATransaction"] }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "CanvasRenderingContext2d",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "ImageData",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2d",
+    "Window",
+] }
+
+[target.'cfg(target_os = "redox")'.dependencies]
+syscall = { package = "redox_syscall", version = "0.5" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"

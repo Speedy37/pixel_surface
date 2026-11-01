@@ -17,6 +17,8 @@
 //! | macOS / iOS | `IOSurface` set as the `CALayer` contents | — |
 //! | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | `ANativeWindow_lock` |
 //! | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS` | legacy flip, `drmModeDirtyFB` |
+//! | Web | `putImageData` of the damage, viewing the memory of the module | a copy with threads |
+//! | Redox | the mapped pixels of the Orbital window | a copy while it resizes |
 //!
 //! ```no_run
 //! # fn run(window: std::rc::Rc<winit::window::Window>) -> Result<(), pixel_surface::Error> {
@@ -44,7 +46,12 @@ mod damage;
 #[cfg(all(
     any(feature = "wayland", feature = "x11"),
     unix,
-    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+    not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "redox"
+    ))
 ))]
 mod shm;
 
@@ -54,12 +61,21 @@ mod android;
 mod apple;
 #[cfg(all(feature = "kms", target_os = "linux"))]
 mod kms;
+#[cfg(target_os = "redox")]
+mod orbital;
 #[cfg(all(
     feature = "wayland",
     unix,
-    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+    not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "redox"
+    ))
 ))]
 mod wayland;
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+mod web;
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
@@ -67,7 +83,12 @@ mod winrt;
 #[cfg(all(
     feature = "x11",
     unix,
-    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+    not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "redox"
+    ))
 ))]
 mod x11;
 
@@ -467,7 +488,12 @@ fn new_backend(
         #[cfg(all(
             feature = "wayland",
             unix,
-            not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+            not(any(
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "redox"
+            ))
         ))]
         (RawWindowHandle::Wayland(w), raw_window_handle::RawDisplayHandle::Wayland(d)) => {
             Ok(Box::new(wayland::WaylandBackend::new(w, d, alpha)?))
@@ -475,7 +501,12 @@ fn new_backend(
         #[cfg(all(
             feature = "x11",
             unix,
-            not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+            not(any(
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "redox"
+            ))
         ))]
         (RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_), _) => Ok(Box::new(
             x11::X11Backend::new(window_handle, display_handle, alpha)?,
@@ -497,6 +528,15 @@ fn new_backend(
         (RawWindowHandle::UiKit(w), _) => Ok(Box::new(apple::AppleBackend::new(w.ui_view, alpha)?)),
         #[cfg(target_os = "android")]
         (RawWindowHandle::AndroidNdk(w), _) => Ok(Box::new(android::AndroidBackend::new(w, alpha))),
+        #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+        (
+            RawWindowHandle::Web(_)
+            | RawWindowHandle::WebCanvas(_)
+            | RawWindowHandle::WebOffscreenCanvas(_),
+            _,
+        ) => Ok(Box::new(web::WebBackend::new(window_handle, alpha)?)),
+        #[cfg(target_os = "redox")]
+        (RawWindowHandle::Orbital(w), _) => Ok(Box::new(orbital::OrbitalBackend::new(w, alpha)?)),
         _ => Err(Error::UnsupportedHandle),
     }
 }
