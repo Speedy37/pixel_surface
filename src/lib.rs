@@ -188,7 +188,7 @@ pub enum Error {
 
 impl Error {
     #[cfg_attr(
-        not(any(unix, windows)),
+        no_backend,
         expect(
             dead_code,
             reason = "Only the platform backends report native failures"
@@ -409,9 +409,10 @@ impl<W> Frame<'_, W> {
 }
 
 #[cfg_attr(
-    not(any(unix, windows)),
+    no_backend,
     expect(
         unused_variables,
+        unused_imports,
         reason = "The handles are unused on platforms without a backend"
     )
 )]
