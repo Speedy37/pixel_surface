@@ -24,7 +24,7 @@ use ndk_sys::{
 };
 use raw_window_handle::AndroidNdkWindowHandle;
 
-use crate::{Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Result};
 
 #[repr(C)]
 struct ASurfaceControl {
@@ -341,7 +341,8 @@ impl Backend for ControlBackend {
                 index: index as u8,
                 ptr: ptr.cast(),
                 stride,
-                redraw: None,
+                // Not promised zero-filled when new.
+                contents: Contents::History,
             });
         }
         // Locked by a frame dropped without being presented: unlock and lock it again.
@@ -537,7 +538,7 @@ impl Backend for AndroidBackend {
             index: 0,
             ptr: buffer.bits.cast(),
             stride: buffer.stride as u32,
-            redraw: Some(Rect::new(
+            contents: Contents::Previous(Rect::new(
                 left,
                 top,
                 (dirty.right.max(0) as u32).saturating_sub(left),

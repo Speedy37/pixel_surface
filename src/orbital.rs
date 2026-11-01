@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 
 use raw_window_handle::OrbitalWindowHandle;
 
-use crate::{Acquired, Alpha, Backend, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result};
 
 fn redox_err(call: &'static str) -> impl FnOnce(syscall::Error) -> Error {
     move |e| Error::platform(call, e)
@@ -103,7 +103,6 @@ impl Backend for OrbitalBackend {
 
     fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
         let window = self.window_size()?;
-        let full = Rect::new(0, 0, self.size.0, self.size.1);
         if window == self.size {
             if self
                 .mapping
@@ -119,7 +118,11 @@ impl Backend for OrbitalBackend {
                 ptr: mapping.ptr.as_ptr(),
                 stride: window.0,
                 // A new mapping, or a frame drawn in our buffer since: the window lacks frames.
-                redraw: (!self.mapped_last).then_some(full),
+                contents: if self.mapped_last {
+                    Contents::History
+                } else {
+                    Contents::Lost
+                },
             });
         }
         // The window isn't of the new size yet.
@@ -131,7 +134,7 @@ impl Backend for OrbitalBackend {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
             stride: self.size.0,
-            redraw: Some(full),
+            contents: Contents::Lost,
         })
     }
 

@@ -31,7 +31,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-use crate::{Acquired, Alpha, Backend, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result};
 
 fn win_err(call: &'static str) -> impl FnOnce(windows::core::Error) -> Error {
     move |e| Error::platform(call, e)
@@ -40,6 +40,8 @@ fn win_err(call: &'static str) -> impl FnOnce(windows::core::Error) -> Error {
 pub(crate) struct CompositionBackend {
     pixels: Vec<u32>,
     width: u32,
+    /// The pixels are new, zero-filled, and not handed out yet.
+    fresh: bool,
     _surface: CompositionDrawingSurface,
     interop: ICompositionDrawingSurfaceInterop,
     context: ID3D11DeviceContext,
@@ -178,6 +180,7 @@ impl CompositionBackend {
         Ok(Self {
             pixels: Vec::new(),
             width: 0,
+            fresh: false,
             interop: surface
                 .cast()
                 .map_err(win_err("ICompositionDrawingSurfaceInterop"))?,
@@ -206,6 +209,7 @@ impl Backend for CompositionBackend {
         .map_err(win_err("ICompositionDrawingSurfaceInterop::Resize"))?;
         self.pixels = vec![0; width as usize * height as usize];
         self.width = width;
+        self.fresh = true;
         Ok(())
     }
 
@@ -214,7 +218,11 @@ impl Backend for CompositionBackend {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
             stride: self.width,
-            redraw: None,
+            contents: if core::mem::take(&mut self.fresh) {
+                Contents::Zeroed
+            } else {
+                Contents::History
+            },
         })
     }
 

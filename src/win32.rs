@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{Acquired, Backend, Error, Format, Rect, Result};
+use crate::{Acquired, Backend, Contents, Error, Format, Rect, Result};
 
 pub(crate) struct Win32Backend {
     hwnd: HWND,
@@ -25,6 +25,8 @@ pub(crate) struct Win32Backend {
     bitmap: HBITMAP,
     bits: *mut u32,
     width: u32,
+    /// The bitmap is new, zero-filled, and not handed out yet.
+    fresh: bool,
 }
 
 impl Win32Backend {
@@ -44,6 +46,7 @@ impl Win32Backend {
             bitmap: null_mut(),
             bits: null_mut(),
             width: 0,
+            fresh: false,
         })
     }
 
@@ -107,6 +110,7 @@ impl Backend for Win32Backend {
         self.bitmap = bitmap;
         self.bits = bits.cast();
         self.width = width;
+        self.fresh = true;
         Ok(())
     }
 
@@ -118,7 +122,11 @@ impl Backend for Win32Backend {
             index: 0,
             ptr: self.bits,
             stride: self.width,
-            redraw: None,
+            contents: if core::mem::take(&mut self.fresh) {
+                Contents::Zeroed
+            } else {
+                Contents::History
+            },
         })
     }
 

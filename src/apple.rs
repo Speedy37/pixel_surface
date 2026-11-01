@@ -18,7 +18,7 @@ use objc2_io_surface::{
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
 
-use crate::{Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Result};
 
 /// `'BGRA'`
 const PIXEL_FORMAT_BGRA: i32 = i32::from_be_bytes(*b"BGRA");
@@ -200,7 +200,8 @@ impl Backend for AppleBackend {
             index: index as u8,
             ptr: buffer.surface.base_address().as_ptr().cast(),
             stride: (buffer.surface.bytes_per_row() / 4) as u32,
-            redraw: None,
+            // Not promised zero-filled when new.
+            contents: Contents::History,
         })
     }
 

@@ -40,7 +40,10 @@ frame.present()?;
 - **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): index pixels
   with `y * stride + x`.
 - **Buffer id and age.** For renderers that cache state per buffer: `Frame::id` identifies the
-  contents of a buffer, and `Frame::age` how many frames old they are, 0 when undefined.
+  contents of a buffer, and `Frame::age` how many frames old they are.
+- **Zero-filled when new.** A buffer that holds no frame (`age() == 0`: the first frames, after a
+  resize or `invalidate`) is zero-filled, padding included, and its redraw region is everything.
+  Memory the platform allocates zeroed is not cleared again.
 - **Alpha.** `Alpha::Premultiplied` blends the window over what is behind it, where the platform
   supports it; `Surface::new` returns `Error::UnsupportedAlpha` otherwise.
 

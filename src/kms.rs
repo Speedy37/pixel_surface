@@ -28,7 +28,7 @@ use rustix::{
     mm::{MapFlags, ProtFlags},
 };
 
-use crate::{Acquired, Backend, Error, Format, Rect, Result};
+use crate::{Acquired, Backend, Contents, Error, Format, Rect, Result};
 
 /// Enough to render a frame while one is on screen and another waits for the vertical blank.
 const BUFFERS: usize = 3;
@@ -562,7 +562,8 @@ impl Backend for KmsBackend {
             index: index as u8,
             ptr: frame.map.as_ptr(),
             stride: frame.dumb.pitch() / 4,
-            redraw: None,
+            // Not promised zero-filled when new.
+            contents: Contents::History,
         })
     }
 

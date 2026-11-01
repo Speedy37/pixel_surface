@@ -18,7 +18,7 @@ use x11rb::{
     xcb_ffi::XCBConnection,
 };
 
-use crate::{Acquired, Alpha, Backend, Error, Format, Rect, Result, shm::SharedMemory};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result, shm::SharedMemory};
 
 struct Segment {
     id: shm::Seg,
@@ -35,6 +35,8 @@ pub(crate) struct X11Backend {
     pixels: Pixels,
     /// The server has MIT-SHM 1.2, so a segment is tried at each size.
     shm: bool,
+    /// The pixels were allocated zero-filled, and not handed out yet.
+    fresh: bool,
     /// The `GetInputFocus` sent after the last `shm::PutImage`.
     pending: Option<SequenceNumber>,
     window: xproto::Window,
@@ -153,6 +155,7 @@ impl X11Backend {
                 Pixels::Wire(Vec::new())
             },
             shm,
+            fresh: false,
             pending: None,
             window,
             gc,
@@ -256,6 +259,7 @@ impl Backend for X11Backend {
         self.pixels = if self.shm {
             Pixels::Shm(None)
         } else {
+            self.fresh = true;
             Pixels::Wire(vec![0; width as usize * height as usize])
         };
         Ok(())
@@ -264,6 +268,8 @@ impl Backend for X11Backend {
     fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
         self.wait();
         if matches!(self.pixels, Pixels::Shm(None)) {
+            // A new memfd reads as zeros, as the fallback vector.
+            self.fresh = true;
             match self.create_segment() {
                 Ok(segment) => self.pixels = Pixels::Shm(Some(segment)),
                 // A remote server can't map our memory: over the wire until the next resize.
@@ -281,7 +287,11 @@ impl Backend for X11Backend {
             index: 0,
             ptr,
             stride: self.size.0,
-            redraw: None,
+            contents: if core::mem::take(&mut self.fresh) {
+                Contents::Zeroed
+            } else {
+                Contents::History
+            },
         })
     }
 

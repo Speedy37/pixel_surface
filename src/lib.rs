@@ -263,9 +263,25 @@ pub(crate) struct Acquired {
     pub ptr: *mut u32,
     /// In pixels.
     pub stride: u32,
-    /// The region the backend requires to redraw, when it tracks the contents itself (Android copies
-    /// back the previous frame and may grow the damage). `None` lets the [`DamageHistory`] decide.
-    pub redraw: Option<Rect>,
+    pub contents: Contents,
+}
+
+/// What a buffer holds when the backend hands it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    dead_code,
+    reason = "Each platform constructs some of them: `Previous` only Android, `Lost` only Redox"
+)]
+pub(crate) enum Contents {
+    /// The frame it was last presented with, as the [`DamageHistory`] tracks.
+    History,
+    /// Zeros: memory allocated zero-filled, never handed out before.
+    Zeroed,
+    /// Unknown: the surface zero-fills it.
+    Lost,
+    /// The previous frame outside of this region, copied there by the platform
+    /// (`ANativeWindow_lock`), which may have grown the damage to it.
+    Previous(Rect),
 }
 
 /// The interface each platform implements.
@@ -370,11 +386,18 @@ impl<W> Surface<W> {
         let damage = damage.map_or(full, |damage| damage.intersect(full));
         let acquired = self.backend.acquire(damage)?;
         let age = self.history.age(acquired.index);
-        let redraw = acquired
-            .redraw
-            .unwrap_or_else(|| self.history.redraw(acquired.index, damage, full))
-            .intersect(full);
-        Ok(Frame {
+        let (age, redraw, zero) = match acquired.contents {
+            Contents::History if age > 0 => (
+                age,
+                self.history.redraw(acquired.index, damage, full),
+                false,
+            ),
+            Contents::Previous(redraw) if age > 0 => (age, redraw.intersect(full), false),
+            Contents::Zeroed => (0, full, false),
+            // A frame that was never presented, or lost: the promise of zeros has a cost here.
+            Contents::History | Contents::Previous(_) | Contents::Lost => (0, full, true),
+        };
+        let mut frame = Frame {
             surface: self,
             index: acquired.index,
             ptr: acquired.ptr,
@@ -383,7 +406,11 @@ impl<W> Surface<W> {
             height,
             age,
             redraw,
-        })
+        };
+        if zero {
+            frame.pixels_mut().fill(0);
+        }
+        Ok(frame)
     }
 }
 
@@ -404,8 +431,11 @@ impl<W> Frame<'_, W> {
         BufferId(self.index)
     }
 
-    /// How many frames old the contents of this buffer are, 0 when they are undefined: 1 when they
-    /// are the previous frame, even if the platform copied it into another buffer.
+    /// How many frames old the contents of this buffer are: 1 when they are the previous frame, even
+    /// if the platform copied it into another buffer.
+    ///
+    /// 0 when the buffer holds no frame: it is then zero-filled, padding included, and
+    /// [`Frame::redraw`] is the whole surface.
     pub fn age(&self) -> u8 {
         self.age
     }
@@ -538,5 +568,89 @@ fn new_backend(
         #[cfg(target_os = "redox")]
         (RawWindowHandle::Orbital(w), _) => Ok(Box::new(orbital::OrbitalBackend::new(w, alpha)?)),
         _ => Err(Error::UnsupportedHandle),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A single buffer, full of garbage when new, as native memory may be.
+    struct Fake {
+        pixels: Vec<u32>,
+        width: u32,
+    }
+
+    impl Backend for Fake {
+        fn format(&self) -> Format {
+            Format::Bgra8
+        }
+
+        fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+            // Padded rows, garbage in the padding too.
+            self.pixels = vec![0xdead_beef; (width as usize + 3) * height as usize];
+            self.width = width;
+            Ok(())
+        }
+
+        fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+            Ok(Acquired {
+                index: 0,
+                ptr: self.pixels.as_mut_ptr(),
+                stride: self.width + 3,
+                contents: Contents::History,
+            })
+        }
+
+        fn present(&mut self, _index: u8, _damage: Rect) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn surface() -> Surface<()> {
+        let mut surface = Surface {
+            backend: Box::new(Fake {
+                pixels: Vec::new(),
+                width: 0,
+            }),
+            history: DamageHistory::default(),
+            size: None,
+            _window: (),
+        };
+        surface.resize(4, 3).unwrap();
+        surface
+    }
+
+    #[test]
+    fn a_new_buffer_is_zero_filled() {
+        let mut surface = surface();
+        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        assert_eq!(frame.age(), 0);
+        assert_eq!(frame.redraw(), Rect::new(0, 0, 4, 3), "everything");
+        assert!(frame.pixels().iter().all(|&p| p == 0), "padding included");
+    }
+
+    #[test]
+    fn a_presented_buffer_keeps_its_frame() {
+        let mut surface = surface();
+        let mut frame = surface.begin(None).unwrap();
+        frame.pixels_mut().fill(7);
+        frame.present().unwrap();
+        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        assert_eq!(frame.age(), 1);
+        assert_eq!(frame.redraw(), Rect::new(1, 1, 1, 1), "only the damage");
+        assert!(frame.pixels().iter().all(|&p| p == 7), "not cleared");
+    }
+
+    #[test]
+    fn an_invalidated_buffer_is_zero_filled() {
+        let mut surface = surface();
+        let mut frame = surface.begin(None).unwrap();
+        frame.pixels_mut().fill(7);
+        frame.present().unwrap();
+        surface.invalidate();
+        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        assert_eq!(frame.age(), 0);
+        assert!(frame.pixels().iter().all(|&p| p == 0));
     }
 }

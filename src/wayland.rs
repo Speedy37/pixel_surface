@@ -17,7 +17,7 @@ use wayland_client::{
 };
 
 use crate::{
-    Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result, shm::SharedMemory,
+    Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Result, shm::SharedMemory,
 };
 
 struct State;
@@ -154,6 +154,7 @@ impl Backend for WaylandBackend {
 
     fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
         self.poll_releases()?;
+        let mut contents = Contents::History;
         let index = loop {
             if let Some(index) = self
                 .buffers
@@ -164,6 +165,8 @@ impl Backend for WaylandBackend {
             }
             if self.buffers.len() < MAX_BUFFERS {
                 self.buffers.push(self.create_buffer()?);
+                // A new memfd reads as zeros.
+                contents = Contents::Zeroed;
                 break self.buffers.len() - 1;
             }
             self.queue
@@ -174,7 +177,7 @@ impl Backend for WaylandBackend {
             index: index as u8,
             ptr: self.buffers[index].memory.as_ptr(),
             stride: self.size.0,
-            redraw: None,
+            contents,
         })
     }
 

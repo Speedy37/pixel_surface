@@ -12,7 +12,7 @@ use web_sys::{
     OffscreenCanvasRenderingContext2d,
 };
 
-use crate::{Acquired, Alpha, Backend, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result};
 
 fn js_err(call: &'static str) -> impl FnOnce(JsValue) -> Error {
     move |e| Error::platform(call, format!("{e:?}"))
@@ -51,6 +51,8 @@ pub(crate) struct WebBackend {
     canvas: Canvas,
     pixels: Vec<u32>,
     width: u32,
+    /// The pixels are new, zero-filled, and not handed out yet.
+    fresh: bool,
 }
 
 impl WebBackend {
@@ -90,6 +92,7 @@ impl WebBackend {
             canvas,
             pixels: Vec::new(),
             width: 0,
+            fresh: false,
         })
     }
 
@@ -139,6 +142,7 @@ impl Backend for WebBackend {
         }
         self.pixels = vec![0; width as usize * height as usize];
         self.width = width;
+        self.fresh = true;
         Ok(())
     }
 
@@ -147,7 +151,11 @@ impl Backend for WebBackend {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
             stride: self.width,
-            redraw: None,
+            contents: if core::mem::take(&mut self.fresh) {
+                Contents::Zeroed
+            } else {
+                Contents::History
+            },
         })
     }
 
