@@ -40,6 +40,12 @@
 )]
 
 mod damage;
+#[cfg(all(
+    any(feature = "wayland", feature = "x11"),
+    unix,
+    not(any(target_os = "android", target_os = "macos", target_os = "ios"))
+))]
+mod shm;
 
 #[cfg(target_os = "android")]
 mod android;

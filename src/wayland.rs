@@ -1,8 +1,7 @@
 //! `wl_shm` buffers in memfd, as many as the compositor holds, damaged with `damage_buffer`.
 
 use std::{
-    os::fd::{AsFd as _, OwnedFd},
-    ptr::NonNull,
+    os::fd::AsFd as _,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,7 +9,6 @@ use std::{
 };
 
 use raw_window_handle::{WaylandDisplayHandle, WaylandWindowHandle};
-use rustix::mm::{MapFlags, ProtFlags};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy as _, QueueHandle,
     backend::{Backend as WlBackend, ObjectId, WaylandError},
@@ -18,26 +16,24 @@ use wayland_client::{
     protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool, wl_surface},
 };
 
-use crate::{Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result};
+use crate::{
+    Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result, shm::SharedMemory,
+};
 
 struct State;
 
 struct ShmBuffer {
-    map: NonNull<u32>,
-    bytes: usize,
     pool: wl_shm_pool::WlShmPool,
     buffer: wl_buffer::WlBuffer,
     /// Set from the commit until the compositor releases the buffer.
     busy: Arc<AtomicBool>,
-    _fd: OwnedFd,
+    memory: SharedMemory,
 }
 
 impl Drop for ShmBuffer {
     fn drop(&mut self) {
         self.buffer.destroy();
         self.pool.destroy();
-        // SAFETY: the mapping was created with this length and no frame borrows it anymore.
-        let _ = unsafe { rustix::mm::munmap(self.map.as_ptr().cast(), self.bytes) };
     }
 }
 
@@ -118,22 +114,10 @@ impl WaylandBackend {
     fn create_buffer(&self) -> Result<ShmBuffer> {
         let (width, height) = self.size;
         let bytes = width as usize * height as usize * 4;
-        let fd = rustix::fs::memfd_create(c"pixel_surface", rustix::fs::MemfdFlags::CLOEXEC)
-            .map_err(|e| Error::platform("memfd_create", e))?;
-        rustix::fs::ftruncate(&fd, bytes as u64).map_err(|e| Error::platform("ftruncate", e))?;
-        // SAFETY: a fresh shared mapping of the whole file.
-        let map = unsafe {
-            rustix::mm::mmap(
-                core::ptr::null_mut(),
-                bytes,
-                ProtFlags::READ | ProtFlags::WRITE,
-                MapFlags::SHARED,
-                &fd,
-                0,
-            )
-        }
-        .map_err(|e| Error::platform("mmap", e))?;
-        let pool = self.shm.create_pool(fd.as_fd(), bytes as i32, &self.qh, ());
+        let memory = SharedMemory::new(bytes)?;
+        let pool = self
+            .shm
+            .create_pool(memory.fd.as_fd(), bytes as i32, &self.qh, ());
         let busy = Arc::new(AtomicBool::new(false));
         let buffer = pool.create_buffer(
             0,
@@ -145,12 +129,10 @@ impl WaylandBackend {
             busy.clone(),
         );
         Ok(ShmBuffer {
-            map: NonNull::new(map.cast()).expect("mmap never returns null"),
-            bytes,
             pool,
             buffer,
             busy,
-            _fd: fd,
+            memory,
         })
     }
 }
@@ -190,7 +172,7 @@ impl Backend for WaylandBackend {
         };
         Ok(Acquired {
             index: index as u8,
-            ptr: self.buffers[index].map.as_ptr(),
+            ptr: self.buffers[index].memory.as_ptr(),
             stride: self.size.0,
             redraw: None,
         })

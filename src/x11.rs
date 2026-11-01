@@ -4,11 +4,10 @@
 //! The server copies the pixels while it processes the request, so the segment is free again once a
 //! following `GetInputFocus` gets its reply: a single buffer always holds the previous frame.
 
-use std::{mem::ManuallyDrop, os::fd::OwnedFd, ptr::NonNull};
+use std::mem::ManuallyDrop;
 
 use as_raw_xcb_connection::AsRawXcbConnection as _;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use rustix::mm::{MapFlags, ProtFlags};
 use x11rb::{
     connection::{Connection as _, RequestConnection as _, SequenceNumber},
     cookie::Cookie,
@@ -19,13 +18,11 @@ use x11rb::{
     xcb_ffi::XCBConnection,
 };
 
-use crate::{Acquired, Alpha, Backend, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Error, Format, Rect, Result, shm::SharedMemory};
 
 struct Segment {
     id: shm::Seg,
-    map: NonNull<u32>,
-    bytes: usize,
-    _fd: OwnedFd,
+    memory: SharedMemory,
 }
 
 enum Pixels {
@@ -167,34 +164,13 @@ impl X11Backend {
     }
 
     fn create_segment(&self) -> Result<Segment> {
-        let bytes = self.size.0 as usize * self.size.1 as usize * 4;
-        let fd = rustix::fs::memfd_create(c"pixel_surface", rustix::fs::MemfdFlags::CLOEXEC)
-            .map_err(|e| Error::platform("memfd_create", e))?;
-        rustix::fs::ftruncate(&fd, bytes as u64).map_err(|e| Error::platform("ftruncate", e))?;
-        // SAFETY: a fresh shared mapping of the whole file.
-        let map = unsafe {
-            rustix::mm::mmap(
-                core::ptr::null_mut(),
-                bytes,
-                ProtFlags::READ | ProtFlags::WRITE,
-                MapFlags::SHARED,
-                &fd,
-                0,
-            )
-        }
-        .map_err(|e| Error::platform("mmap", e))?;
-        let segment = Segment {
-            id: 0,
-            map: NonNull::new(map.cast()).expect("mmap never returns null"),
-            bytes,
-            _fd: fd,
-        };
+        let memory = SharedMemory::new(self.size.0 as usize * self.size.1 as usize * 4)?;
         let id = self
             .conn
             .generate_id()
             .map_err(|e| Error::platform("xcb_generate_id", e))?;
-        let fd = segment
-            ._fd
+        let fd = memory
+            .fd
             .try_clone()
             .map_err(|e| Error::platform("dup", e))?;
         self.conn
@@ -202,18 +178,15 @@ impl X11Backend {
             .map_err(conn_err("shm::AttachFd"))?
             .check()
             .map_err(x11_err("shm::AttachFd"))?;
-        Ok(Segment { id, ..segment })
+        Ok(Segment { id, memory })
     }
 
     fn release_segment(&mut self) {
         self.wait();
-        if let Pixels::Shm(Some(segment)) = &mut self.pixels {
+        if let Pixels::Shm(segment) = &mut self.pixels
+            && let Some(segment) = segment.take()
+        {
             let _ = self.conn.shm_detach(segment.id);
-            // SAFETY: the server is done with it and no frame borrows it.
-            let _ = unsafe { rustix::mm::munmap(segment.map.as_ptr().cast(), segment.bytes) };
-        }
-        if let Pixels::Shm(segment) = &mut self.pixels {
-            *segment = None;
         }
     }
 
@@ -301,7 +274,7 @@ impl Backend for X11Backend {
             }
         }
         let ptr = match &mut self.pixels {
-            Pixels::Shm(segment) => segment.as_ref().expect("created above").map.as_ptr(),
+            Pixels::Shm(segment) => segment.as_ref().expect("created above").memory.as_ptr(),
             Pixels::Wire(pixels) => pixels.as_mut_ptr(),
         };
         Ok(Acquired {
