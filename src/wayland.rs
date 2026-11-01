@@ -161,6 +161,10 @@ impl Backend for WaylandBackend {
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        // The size of a pool is an `i32`.
+        if i32::try_from(u64::from(width) * u64::from(height) * 4).is_err() {
+            return Err(Error::InvalidSize { width, height });
+        }
         self.buffers.clear();
         self.size = (width, height);
         Ok(())
