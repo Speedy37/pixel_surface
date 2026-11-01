@@ -53,16 +53,9 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSObject", "NSThread"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
-objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-foundation", "IOSurfaceRef", "IOSurfaceTypes", "IOSurfaceBase"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "libc", "objc2", "objc2-core-foundation", "IOSurfaceRef", "IOSurfaceTypes", "IOSurfaceBase"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer", "CATransaction"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-quartz-core", "NSResponder", "NSView", "NSWindow", "NSGraphics"] }
-
-[target.'cfg(target_os = "ios")'.dependencies]
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-quartz-core", "UIResponder", "UIView", "UIScreen"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"

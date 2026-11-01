@@ -1,0 +1,206 @@
+//! `IOSurface` buffers set as the contents of a `CALayer`: the window server composes them without
+//! any copy. A buffer is reused once the window server is done with it (`IOSurfaceIsInUse`).
+//!
+//! `IOSurface` contents are documented on macOS; iOS supports them since iOS 11 without documenting
+//! it, which `CAMetalLayer` would replace if that changed.
+
+use core::ffi::c_void;
+use core::ptr::NonNull;
+
+use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_core_foundation::{
+    CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
+};
+use objc2_io_surface::{
+    IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow,
+    kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
+};
+use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
+
+use crate::{Acquired, Alpha, Backend, Error, Format, MAX_BUFFERS, Rect, Result};
+
+/// `'BGRA'`
+const PIXEL_FORMAT_BGRA: i32 = i32::from_be_bytes(*b"BGRA");
+
+struct Buffer {
+    surface: CFRetained<IOSurfaceRef>,
+    locked: bool,
+}
+
+impl Buffer {
+    fn unlock(&mut self) {
+        if self.locked {
+            // SAFETY: locked by `acquire`, the seed pointer may be null.
+            unsafe {
+                self.surface
+                    .unlock(IOSurfaceLockOptions::empty(), core::ptr::null_mut())
+            };
+            self.locked = false;
+        }
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.unlock();
+    }
+}
+
+pub(crate) struct AppleBackend {
+    buffers: Vec<Buffer>,
+    /// The buffer that is the contents of the layer.
+    shown: Option<usize>,
+    size: (u32, u32),
+    layer: Retained<CALayer>,
+    root: Retained<CALayer>,
+}
+
+impl AppleBackend {
+    /// `view` is an `NSView` or a `UIView`.
+    pub fn new(view: NonNull<c_void>, alpha: Alpha) -> Result<Self> {
+        if MainThreadMarker::new().is_none() {
+            return Err(Error::platform(
+                "CALayer",
+                "the surface must be created on the main thread",
+            ));
+        }
+        // SAFETY: the handle is a live view, kept by the window.
+        let view: &AnyObject = unsafe { view.cast().as_ref() };
+        #[cfg(target_os = "macos")]
+        // SAFETY: `-[NSView setWantsLayer:]` makes the view layer backed.
+        let () = unsafe { msg_send![view, setWantsLayer: true] };
+        // SAFETY: `-[NSView layer]` and `-[UIView layer]` return the backing layer.
+        let root: Option<Retained<CALayer>> = unsafe { msg_send![view, layer] };
+        let root = root.ok_or_else(|| Error::platform("CALayer", "the view has no layer"))?;
+
+        // A sublayer, as the contents of a layer managed by the view are brittle.
+        let layer = CALayer::new();
+        layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
+        layer.setGeometryFlipped(true);
+        // SAFETY: a constant string.
+        layer.setContentsGravity(unsafe { kCAGravityTopLeft });
+        layer.setOpaque(alpha == Alpha::Opaque);
+        root.addSublayer(&layer);
+        Ok(Self {
+            buffers: Vec::new(),
+            shown: None,
+            size: (0, 0),
+            layer,
+            root,
+        })
+    }
+
+    fn create_buffer(&self) -> Result<Buffer> {
+        let (width, height) = self.size;
+        let row = IOSurfaceRef::align_property(
+            // SAFETY: a constant string.
+            unsafe { kIOSurfaceBytesPerRow },
+            width as usize * 4,
+        );
+        // SAFETY: constant strings.
+        let keys: [&CFString; 5] = unsafe {
+            [
+                kIOSurfaceWidth,
+                kIOSurfaceHeight,
+                kIOSurfaceBytesPerElement,
+                kIOSurfaceBytesPerRow,
+                kIOSurfacePixelFormat,
+            ]
+        };
+        let values = [
+            CFNumber::new_i32(width as i32),
+            CFNumber::new_i32(height as i32),
+            CFNumber::new_i32(4),
+            CFNumber::new_isize(row as isize),
+            CFNumber::new_i32(PIXEL_FORMAT_BGRA),
+        ];
+        let values: Vec<&CFType> = values.iter().map(|v| v.as_ref()).collect();
+        let keys: Vec<&CFType> = keys.iter().map(|k| k.as_ref()).collect();
+        let properties = CFDictionary::<CFType, CFType>::from_slices(&keys, &values);
+        // SAFETY: the properties describe a single plane BGRA surface.
+        let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
+            .ok_or_else(|| Error::platform("IOSurfaceCreate", "returned null"))?;
+        Ok(Buffer {
+            surface,
+            locked: false,
+        })
+    }
+}
+
+impl Drop for AppleBackend {
+    fn drop(&mut self) {
+        self.layer.removeFromSuperlayer();
+    }
+}
+
+impl Backend for AppleBackend {
+    fn format(&self) -> Format {
+        Format::Bgra8
+    }
+
+    fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        self.buffers.clear();
+        self.shown = None;
+        self.size = (width, height);
+        let scale = self.root.contentsScale();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.layer.setContentsScale(scale);
+        self.layer
+            .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), self.root.bounds().size));
+        CATransaction::commit();
+        Ok(())
+    }
+
+    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+        let free = |buffers: &[Buffer], shown| {
+            (0..buffers.len()).find(|&i| Some(i) != shown && !buffers[i].surface.is_in_use())
+        };
+        let index = match free(&self.buffers, self.shown) {
+            Some(index) => index,
+            None if self.buffers.len() < MAX_BUFFERS => {
+                self.buffers.push(self.create_buffer()?);
+                self.buffers.len() - 1
+            }
+            None => loop {
+                // The window server holds every buffer for less than a refresh.
+                std::thread::sleep(std::time::Duration::from_micros(500));
+                if let Some(index) = free(&self.buffers, self.shown) {
+                    break index;
+                }
+            },
+        };
+        let buffer = &mut self.buffers[index];
+        if !buffer.locked {
+            // SAFETY: the seed pointer may be null.
+            let status = unsafe {
+                buffer
+                    .surface
+                    .lock(IOSurfaceLockOptions::empty(), core::ptr::null_mut())
+            };
+            if status != 0 {
+                return Err(Error::platform("IOSurfaceLock", status));
+            }
+            buffer.locked = true;
+        }
+        Ok(Acquired {
+            index: index as u8,
+            ptr: buffer.surface.base_address().as_ptr().cast(),
+            stride: (buffer.surface.bytes_per_row() / 4) as u32,
+            redraw: None,
+        })
+    }
+
+    fn present(&mut self, index: u8, _damage: Rect) -> Result<()> {
+        let buffer = &mut self.buffers[index as usize];
+        buffer.unlock();
+        let contents: &AnyObject = buffer.surface.as_ref();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: an `IOSurface` is a valid layer contents.
+        unsafe { self.layer.setContents(Some(contents)) };
+        CATransaction::commit();
+        self.shown = Some(index as usize);
+        Ok(())
+    }
+}
