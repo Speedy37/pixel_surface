@@ -6,6 +6,7 @@ edition = "2024"
 homepage = "https://github.com/DGriffin91/egui_software_backend"
 repository = "https://github.com/DGriffin91/egui_software_backend"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
 keywords = ["framebuffer", "software", "render", "window"]
 
 [lints]

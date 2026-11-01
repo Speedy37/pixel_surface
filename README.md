@@ -1,0 +1,92 @@
+# pixel_surface
+
+Present CPU rendered pixels to a window, with as few copies as each platform allows, on machines
+without a GPU too.
+
+`pixel_surface` hands out the native buffers of the window: you render straight into the memory the
+compositor reads, in its pixel format and at its row stride, so no conversion pass runs. You tell it
+what changes before rendering, and it tells you what to redraw so that a buffer from a swap chain
+matches the new frame.
+
+```rust
+use pixel_surface::{Alpha, Rect, Surface};
+
+let mut surface = Surface::new(window.clone(), Alpha::Opaque)?;
+surface.resize(width, height)?;
+
+// Each frame: what changes, `None` for everything.
+let mut frame = surface.begin(Some(Rect::new(10, 10, 100, 100)))?;
+let redraw = frame.redraw(); // the damage, grown by what this buffer missed
+let stride = frame.stride(); // in pixels, can be more than the width
+let pixels = frame.pixels_mut(); // `u32` pixels in `frame.format()`
+for y in redraw.y..redraw.bottom() {
+    let row = (y * stride) as usize;
+    pixels[row + redraw.x as usize..row + redraw.right() as usize].fill(0xff_20_40_80);
+}
+frame.present()?;
+```
+
+`window` is anything implementing `HasWindowHandle` and `HasDisplayHandle` from
+[raw-window-handle](https://docs.rs/raw-window-handle) 0.6, like an `Rc<winit::window::Window>`.
+
+## Concepts
+
+- **Damage first.** `Surface::begin` takes the region that changes before you write any pixel,
+  because Android and Windows Composition need it to hand out the buffer.
+- **Redraw region.** `Frame::redraw` is the damage plus what changed since this buffer was last
+  shown: render exactly it. Outside of it, the buffer already holds the previous frame.
+- **Native format.** `Surface::format` is `Bgra8` everywhere but on Android and the web, which are
+  `Rgba8`. A pixel is a `u32`: in `Bgra8`, it reads `0xAARRGGBB`.
+- **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): index pixels
+  with `y * stride + x`.
+- **Buffer id and age.** For renderers that cache state per buffer: `Frame::id` identifies the
+  contents of a buffer, and `Frame::age` how many frames old they are, 0 when undefined.
+- **Alpha.** `Alpha::Premultiplied` blends the window over what is behind it, where the platform
+  supports it; `Surface::new` returns `Error::UnsupportedAlpha` otherwise.
+
+## Platforms
+
+| Platform | How the frame is shown | Fallback | Tested |
+|---|---|---|---|
+| X11 | MIT-SHM segment passed by fd, copied by the server | `PutImage` over the socket | yes |
+| Wayland | `wl_shm` buffers, `damage_buffer` | full damage before `wl_surface` v4 | builds |
+| Win32 | DIB section, `BitBlt` of the damage | | builds |
+| Win32 transparent, WinRT | `CompositionDrawingSurface`, the damage uploaded with D3D11 | WARP without GPU | builds |
+| macOS, iOS | `IOSurface` as the contents of a `CALayer`, no copy | | builds |
+| Android | `ASurfaceControl` + `AHardwareBuffer` (API 29), no copy | `ANativeWindow_lock` | builds |
+| Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | legacy page flip, `drmModeDirtyFB` | builds |
+| Web | `putImageData` of the damage, viewing the wasm memory | a copy with threads | builds |
+| Redox | the mapped pixels of the Orbital window | a copy while it resizes | builds |
+
+"Builds" means checked by the compiler and clippy for that target, not run yet: reports are welcome.
+
+## Platform notes
+
+- **Transparency**: on X11 the window needs a 32 bits visual. On the web and Redox, only opaque
+  surfaces are supported.
+- **KMS**: `Surface::from_drm` takes an open DRM device, `/dev/dri/card0` for example, and covers
+  its first connected screen at the preferred mode, given by `Surface::native_size`. The process must
+  be allowed to set the mode: run it from a text console, as root or with the device opened through
+  logind or seatd. When another virtual terminal takes the screen, presenting returns `Error::Lost`;
+  present again once it is back. The screen gets back what it showed when the surface is dropped.
+- **macOS and iOS**: create the surface on the main thread.
+- **Lost frames**: a frame that fails to present makes the next one redraw everything.
+
+## Cargo features
+
+| Feature | Default | |
+|---|---|---|
+| `wayland` | yes | Wayland on Linux and the BSDs, `libwayland-client` loaded at runtime |
+| `x11` | yes | X11 on Linux and the BSDs, `libxcb` and `libX11` loaded at runtime |
+| `kms` | yes | screens without display server on Linux |
+
+## Examples
+
+- `cargo run -p pixel_surface --example bouncing` — a square bouncing in a winit window,
+  redrawing only where it moved.
+- `cargo run -p pixel_surface --example kms -- /dev/dri/card0` — the same on the whole screen, from a
+  text console.
+
+## License
+
+MIT OR Apache-2.0
