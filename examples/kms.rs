@@ -6,12 +6,21 @@
 
 #![expect(clippy::print_stdout, reason = "An example")]
 
+#[cfg(target_os = "linux")]
 use std::{fs::OpenOptions, os::fd::OwnedFd, time::Instant};
 
+#[cfg(target_os = "linux")]
 use pixel_surface::{Rect, Surface};
 
+#[cfg(target_os = "linux")]
 const SQUARE: u32 = 128;
 
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    println!("KMS is only on Linux");
+}
+
+#[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap_or_else(|| "/dev/dri/card0".to_owned());

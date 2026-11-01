@@ -87,3 +87,7 @@ libc = "0.2"
 
 [dev-dependencies]
 winit = "0.30"
+
+[[example]]
+name = "kms"
+required-features = ["kms"]
