@@ -32,8 +32,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
 ] }
+windows-numerics = "0.3"
 windows = { version = "0.62", features = [
+    "Foundation",
     "Foundation_Numerics",
+    "Graphics",
+    "Graphics_DirectX",
+    "System",
     "UI_Composition",
     "UI_Composition_Desktop",
     "UI_Core",

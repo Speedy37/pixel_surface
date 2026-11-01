@@ -411,7 +411,7 @@ fn new_backend(
     window: &(impl HasWindowHandle + HasDisplayHandle),
     alpha: Alpha,
 ) -> Result<Box<dyn Backend>> {
-    use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
     let window_handle = window.window_handle()?.as_raw();
     let display_handle = window.display_handle()?.as_raw();
     match (window_handle, display_handle) {
@@ -420,7 +420,7 @@ fn new_backend(
             unix,
             not(any(target_os = "android", target_os = "macos", target_os = "ios"))
         ))]
-        (RawWindowHandle::Wayland(w), RawDisplayHandle::Wayland(d)) => {
+        (RawWindowHandle::Wayland(w), raw_window_handle::RawDisplayHandle::Wayland(d)) => {
             Ok(Box::new(wayland::WaylandBackend::new(w, d, alpha)?))
         }
         #[cfg(all(
