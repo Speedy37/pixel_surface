@@ -13,9 +13,15 @@ keywords = ["framebuffer", "software", "render", "window"]
 workspace = true
 
 [features]
-default = ["wayland", "x11", "kms"]
+default = ["wayland", "wayland-dlopen", "x11", "x11-dlopen", "kms"]
+## Wayland on Linux and the BSDs.
 wayland = ["dep:wayland-client", "dep:wayland-backend"]
+## Load `libwayland-client` at runtime: without it, the library is linked when building.
+wayland-dlopen = ["wayland", "wayland-backend?/dlopen"]
+## X11 on Linux and the BSDs.
 x11 = ["dep:x11rb", "dep:tiny-xlib", "dep:as-raw-xcb-connection"]
+## Load `libxcb`, `libX11` and `libX11-xcb` at runtime: without it, they are linked when building.
+x11-dlopen = ["x11", "x11rb?/dl-libxcb", "tiny-xlib?/dlopen"]
 ## Screens without display server, through the DRM devices of Linux.
 kms = ["dep:drm", "dep:drm-ffi"]
 
@@ -25,9 +31,9 @@ raw-window-handle = "0.6"
 [target.'cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios", target_os = "redox"))))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "mm", "shm"] }
 wayland-client = { version = "0.31", optional = true }
-wayland-backend = { version = "0.3", features = ["client_system", "dlopen"], optional = true }
-x11rb = { version = "0.13", features = ["allow-unsafe-code", "dl-libxcb", "shm"], optional = true }
-tiny-xlib = { version = "0.2", default-features = false, features = ["dlopen"], optional = true }
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "shm"], optional = true }
+tiny-xlib = { version = "0.2", default-features = false, optional = true }
 as-raw-xcb-connection = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
