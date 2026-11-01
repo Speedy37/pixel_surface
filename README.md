@@ -75,6 +75,40 @@ frame.present()?;
 - **macOS and iOS**: create the surface on the main thread.
 - **Lost frames**: a frame that fails to present makes the next one redraw everything.
 
+## Compared to softbuffer, pixels and minifb
+
+As of softbuffer 0.4.8, pixels 0.17.2 and minifb 0.29.0.
+
+| | pixel_surface | [softbuffer](https://crates.io/crates/softbuffer) | [pixels](https://crates.io/crates/pixels) | [minifb](https://crates.io/crates/minifb) |
+|---|---|---|---|---|
+| Window and events | yours (raw-window-handle) | yours (raw-window-handle) | yours (raw-window-handle) | its own window, input and loop |
+| Needs a GPU | no | no | yes, wgpu (or a software Vulkan/GL driver) | no, but Metal on macOS |
+| Pixel format | the native one: BGRA, RGBA on Android and the web | `0RGB` everywhere, converted on Android and the web | RGBA, uploaded to a texture | `0RGB` |
+| You write in | the native buffer | its buffer, the native one on most platforms | its `Vec`, uploaded each frame | your slice, copied each frame |
+| Rows | padded as the platform wants (`stride`) | not padded: copied where the platform pads | not padded | not padded |
+| Damage | given before rendering, sent to the compositor | given at present, sent to the compositor | none: the whole frame is uploaded | none |
+| Buffer reuse | id and age everywhere, redraw region computed | age, 0 on macOS and Android | n/a | n/a |
+| Zero-copy on macOS / iOS | yes, `IOSurface` | no, a `CGImage` per frame | n/a (GPU) | n/a (Metal) |
+| Zero-copy on Android | yes, `AHardwareBuffer` (API 29) | no, converted to RGBA | n/a (GPU) | not supported |
+| Transparent windows | where the platform allows | no, alpha ignored | yes, through wgpu | some platforms |
+| Frame pacing | KMS (page flips) | no | wgpu present modes | a rate limit you set |
+| Scaling | no: buffers are the window size | no | yes, pixel-perfect, with shaders | yes, `Scale` and `ScaleMode` |
+| Screens without display server | KMS | KMS | no | no |
+| Platforms | Win32, WinRT, macOS, iOS, Android, Wayland, X11, KMS, web, Redox | same, without WinRT | wgpu's: desktop, mobile, web | Windows, macOS, Wayland, X11, web, Redox |
+
+In short:
+
+- **pixel_surface** is for software renderers that care about every frame: no conversion, no
+  copy on the platforms that allow it, and only the damage redrawn and sent, on machines without
+  a GPU too.
+- **softbuffer** is the established crate with the same goal and a simpler API: you write `0RGB`
+  pixels in a buffer and present the damage. The price is a copy or a conversion on macOS, iOS,
+  Android and the web, and full redraws where it reports age 0.
+- **pixels** is for when there is a GPU and you want scaling or shaders, like a pixel art game or
+  an emulator: the CPU frame goes to a texture each frame.
+- **minifb** is the quickest way to open a window and show a buffer, with its own input handling and
+  scaling, when performance and platform reach matter less.
+
 ## Cargo features
 
 | Feature | Default | |
