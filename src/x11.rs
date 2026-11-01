@@ -101,10 +101,26 @@ impl X11Backend {
             .pixmap_formats
             .iter()
             .any(|f| f.depth == depth && f.bits_per_pixel == 32);
-        if !format_ok || setup.image_byte_order != native || depth < 24 {
+        let visual_id = conn
+            .get_window_attributes(window)
+            .map_err(conn_err("GetWindowAttributes"))?
+            .reply()
+            .map_err(x11_err("GetWindowAttributes"))?
+            .visual;
+        // Red in the high byte: the bytes are `[b, g, r, x]` in memory.
+        let masks_ok = setup
+            .roots
+            .iter()
+            .flat_map(|screen| &screen.allowed_depths)
+            .flat_map(|depth| &depth.visuals)
+            .find(|visual| visual.visual_id == visual_id)
+            .is_some_and(|visual| {
+                (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xff_0000, 0xff00, 0xff)
+            });
+        if !format_ok || !masks_ok || setup.image_byte_order != native || depth < 24 {
             return Err(Error::platform(
                 "X11 visual",
-                format!("depth {depth} does not use 32 bits BGRX pixels"),
+                format!("visual 0x{visual_id:x} of depth {depth} does not use 32 bits BGRX pixels"),
             ));
         }
 
