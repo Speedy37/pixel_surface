@@ -152,13 +152,6 @@ impl Backend for AppleBackend {
         self.buffers.clear();
         self.shown = None;
         self.size = (width, height);
-        let scale = self.root.contentsScale();
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        self.layer.setContentsScale(scale);
-        self.layer
-            .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), self.root.bounds().size));
-        CATransaction::commit();
         Ok(())
     }
 
@@ -217,6 +210,11 @@ impl Backend for AppleBackend {
         let contents: &AnyObject = buffer.surface.as_ref();
         CATransaction::begin();
         CATransaction::setDisableActions(true);
+        // Fit the view at each frame: its bounds may change without the size in pixels, so without a
+        // resize.
+        self.layer.setContentsScale(self.root.contentsScale());
+        self.layer
+            .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), self.root.bounds().size));
         // SAFETY: an `IOSurface` is a valid layer contents.
         unsafe { self.layer.setContents(Some(contents)) };
         CATransaction::commit();
