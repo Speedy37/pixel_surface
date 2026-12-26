@@ -126,9 +126,9 @@ or not.
 
 ## Examples
 
-- `cargo run -p pixel_surface --example bouncing` — a square bouncing in a winit window,
+- `cargo run --example bouncing` — a square bouncing in a winit window,
   redrawing only where it moved.
-- `cargo run -p pixel_surface --example kms -- /dev/dri/card0` — the same on the whole screen, from a
+- `cargo run --example kms -- /dev/dri/card0` — the same on the whole screen, from a
   text console.
 
 ## License
