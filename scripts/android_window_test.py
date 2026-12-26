@@ -129,12 +129,17 @@ def wait_for_boot(adb, emulator, level):
     # No dialog over the window when something else is slow or crashes.
     adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
     if level >= 30:
-        # These versions ignore hw.mainKeys, and draw the navigation bar over the window. With
-        # gestures it only has a handle, which goes away with the home and recents buttons.
+        # These versions ignore hw.mainKeys, and the navigation bar covers the window. The home
+        # screen draws it, or else the system: without the first, and with gestures instead of
+        # buttons and no home handle for the second, nothing is left.
         gestures = "com.android.internal.systemui.navbar.gestural"
         adb("shell", "cmd", "overlay", "enable-exclusive", "--category", gestures)
         wait_for(adb, emulator, f"[x] {gestures}", "cmd", "overlay", "list")
         adb("shell", "cmd", "statusbar", "send-disable-flag", "home", "recents")
+        adb("shell", "pm", "disable-user", "--user", "0", "com.android.launcher3")
+        # Its bar goes away with it.
+        gone = "dumpsys window windows | grep -q ' Taskbar}' || echo gone"
+        wait_for(adb, emulator, "gone", gone)
 
 
 def capture(adb, width, height):
