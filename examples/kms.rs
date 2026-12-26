@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         };
         let redraw = frame_buffer.redraw(damage);
-        let stride = frame_buffer.stride();
+        let format = frame_buffer.format();
         if frame < 4 {
             println!(
                 "frame {frame}: buffer {:?} age {} redraw {redraw:?}",
@@ -65,20 +65,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 frame_buffer.age()
             );
         }
-        let pixels = frame_buffer.pixels_mut();
-        for (rect, py) in redraw
-            .into_iter()
-            .flat_map(|rect| (rect.y..rect.bottom()).map(move |py| (rect, py)))
-        {
-            let row = &mut pixels[(py * stride) as usize..];
-            for px in rect.x..rect.right() {
-                let inside = square.intersect(Rect::new(px, py, 1, 1)) != Rect::default();
-                // `Format::Bgra8`: `0xAARRGGBB`.
-                row[px as usize] = if inside {
-                    0xff_ff_ff_ff
-                } else {
-                    0xff_00_00_00 | ((px * 255 / width) << 16) | ((py * 255 / height) << 8) | 0x80
-                };
+        for rect in redraw {
+            for (py, row) in (rect.y..).zip(frame_buffer.rows_mut(rect)) {
+                for (px, pixel) in (rect.x..).zip(row) {
+                    *pixel = if square.intersect(Rect::new(px, py, 1, 1)).is_empty() {
+                        let r = (px * 255 / width) as u8;
+                        let g = (py * 255 / height) as u8;
+                        format.pack(r, g, 128, 255)
+                    } else {
+                        format.pack(255, 255, 255, 255)
+                    };
+                }
             }
         }
         // Waits for the previous flip: paced at the refresh rate.

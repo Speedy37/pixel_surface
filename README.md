@@ -19,12 +19,10 @@ let damage = [Rect::new(10, 10, 100, 100), Rect::new(500, 400, 20, 20)];
 let Some(mut frame) = surface.begin()? else {
     return Ok(()); // nothing to draw in for now, try again later
 };
-let stride = frame.stride(); // in pixels, can be more than the width
+let color = frame.format().pack(0x20, 0x40, 0x80, 0xff);
 for rect in frame.redraw(damage) { // the damage, and what this buffer missed
-    let pixels = frame.pixels_mut(); // `u32` pixels in `frame.format()`
-    for y in rect.y..rect.bottom() {
-        let row = (y * stride) as usize;
-        pixels[row + rect.x as usize..row + rect.right() as usize].fill(0xff_20_40_80);
+    for row in frame.rows_mut(rect) { // `u32` pixels in `frame.format()`
+        row.fill(color);
     }
 }
 frame.present(damage)?;
@@ -48,8 +46,8 @@ frame.present(damage)?;
   shown.
 - **Native format.** `Surface::format` is `Bgra8` everywhere but on Android and the web, which are
   `Rgba8`. A pixel is a `u32`: in `Bgra8`, it reads `0xAARRGGBB`.
-- **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): index pixels
-  with `y * stride + x`.
+- **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): `Frame::rows_mut`
+  gives those of a rectangle, and `y * stride + x` is the index of a pixel in `Frame::pixels_mut`.
 - **Buffer id and age.** For renderers that cache state per buffer, and can redraw less: `Frame::id`
   identifies the contents of a buffer, and `Frame::age` how many frames old they are.
 - **Zero-filled when new.** A buffer that holds no frame (`age() == 0`: the first frames, after a

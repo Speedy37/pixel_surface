@@ -6,7 +6,7 @@
 
 use std::{rc::Rc, time::Instant};
 
-use pixel_surface::{Alpha, Format, Rect, Region, Surface};
+use pixel_surface::{Alpha, Rect, Region, Surface};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
@@ -24,13 +24,6 @@ struct App {
     frames: u32,
     max_frames: Option<u32>,
     start: Instant,
-}
-
-fn pixel(format: Format, r: u8, g: u8, b: u8) -> u32 {
-    match format {
-        Format::Bgra8 => u32::from_le_bytes([b, g, r, 0xff]),
-        Format::Rgba8 => u32::from_le_bytes([r, g, b, 0xff]),
-    }
 }
 
 impl ApplicationHandler for App {
@@ -95,24 +88,17 @@ impl ApplicationHandler for App {
                 }
                 let frame_width = frame.width();
                 let frame_height = frame.height();
-                let pixels = frame.pixels_mut();
-                for (rect, py) in redraw
-                    .into_iter()
-                    .flat_map(|rect| (rect.y..rect.bottom()).map(move |py| (rect, py)))
-                {
-                    let row = &mut pixels[(py * stride) as usize..];
-                    for px in rect.x..rect.right() {
-                        let inside = square.intersect(Rect::new(px, py, 1, 1)) != Rect::default();
-                        row[px as usize] = if inside {
-                            pixel(format, 255, 255, 255)
-                        } else {
-                            pixel(
-                                format,
-                                (px * 255 / frame_width) as u8,
-                                (py * 255 / frame_height) as u8,
-                                128,
-                            )
-                        };
+                for rect in redraw {
+                    for (py, row) in (rect.y..).zip(frame.rows_mut(rect)) {
+                        for (px, pixel) in (rect.x..).zip(row) {
+                            *pixel = if square.intersect(Rect::new(px, py, 1, 1)).is_empty() {
+                                let r = (px * 255 / frame_width) as u8;
+                                let g = (py * 255 / frame_height) as u8;
+                                format.pack(r, g, 128, 255)
+                            } else {
+                                format.pack(255, 255, 255, 255)
+                            };
+                        }
                     }
                 }
                 frame.present(damage).unwrap();

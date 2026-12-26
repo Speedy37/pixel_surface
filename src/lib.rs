@@ -28,11 +28,10 @@
 //! let Some(mut frame) = surface.begin()? else {
 //!     return Ok(()); // Nothing to draw in for now, try again later.
 //! };
-//! let stride = frame.stride();
+//! let blue = frame.format().pack(0, 0, 0xff, 0xff);
 //! for rect in frame.redraw(damage) {
-//!     let pixels = frame.pixels_mut();
-//!     for y in rect.y..rect.bottom() {
-//!         pixels[(y * stride + rect.x) as usize..(y * stride + rect.right()) as usize].fill(0xff_00_00_ff);
+//!     for row in frame.rows_mut(rect) {
+//!         row.fill(blue);
 //!     }
 //! }
 //! frame.present(damage)?;
@@ -113,6 +112,16 @@ pub enum Format {
     Bgra8,
     /// Bytes `[r, g, b, a]`.
     Rgba8,
+}
+
+impl Format {
+    /// The pixel of this color, its channels premultiplied by `a` with [`Alpha::Premultiplied`].
+    pub const fn pack(self, r: u8, g: u8, b: u8, a: u8) -> u32 {
+        u32::from_ne_bytes(match self {
+            Self::Bgra8 => [b, g, r, a],
+            Self::Rgba8 => [r, g, b, a],
+        })
+    }
 }
 
 /// How the compositor reads the alpha channel.
@@ -197,7 +206,14 @@ impl Rect {
 ///
 /// Renderers that cache state per buffer key it by this id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct BufferId(pub u8);
+pub struct BufferId(u8);
+
+impl BufferId {
+    /// A small number, to index the state cached for each buffer.
+    pub fn index(self) -> usize {
+        self.0.into()
+    }
+}
 
 /// What went wrong. After [`Error::Lost`], the surface must be created again; after any other error of
 /// a frame, another one can be tried.
@@ -333,13 +349,23 @@ pub(crate) const MAX_BUFFERS: usize = 4;
 
 /// A window that shows CPU rendered pixels.
 ///
-/// `W` is kept alive as long as the surface, which holds raw pointers into it.
+/// `W` is kept alive as long as the surface, which holds raw pointers into it: it must keep its
+/// display alive too, as the windows of winit do.
 pub struct Surface<W> {
     backend: Box<dyn Backend>,
     history: DamageHistory,
     size: Option<(u32, u32)>,
     // Dropped after `backend`.
-    _window: W,
+    window: W,
+}
+
+impl<W> fmt::Debug for Surface<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Surface")
+            .field("format", &self.format())
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<W: HasWindowHandle + HasDisplayHandle> Surface<W> {
@@ -349,7 +375,7 @@ impl<W: HasWindowHandle + HasDisplayHandle> Surface<W> {
             backend,
             history: DamageHistory::default(),
             size: None,
-            _window: window,
+            window,
         })
     }
 }
@@ -367,12 +393,17 @@ impl Surface<()> {
             backend: Box::new(kms::KmsBackend::new(device)?),
             history: DamageHistory::default(),
             size: None,
-            _window: (),
+            window: (),
         })
     }
 }
 
 impl<W> Surface<W> {
+    /// The window given to [`Surface::new`].
+    pub fn window(&self) -> &W {
+        &self.window
+    }
+
     /// The size the buffers must have, for a screen without windows (KMS).
     pub fn native_size(&self) -> Option<(u32, u32)> {
         self.backend.native_size()
@@ -474,6 +505,19 @@ pub struct Frame<'a, W> {
     written: bool,
 }
 
+impl<W> fmt::Debug for Frame<'_, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Frame")
+            .field("id", &self.id())
+            .field("age", &self.age)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("stride", &self.stride)
+            .field("missed", &self.missed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<W> Drop for Frame<'_, W> {
     fn drop(&mut self) {
         if self.written {
@@ -531,12 +575,29 @@ impl<W> Frame<'_, W> {
         (self.height - 1) as usize * self.stride as usize + self.width as usize
     }
 
+    /// All the pixels, `y * stride + x` being the index of one.
+    ///
+    /// Reading them can be slow on a screen without display server (KMS), whose memory may not be
+    /// cached.
     pub fn pixels(&self) -> &[u32] {
         // SAFETY: the backend keeps the buffer mapped and unused by the compositor until `present`,
         // and `len` stays in the `stride * height` pixels it allocated.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len()) }
     }
 
+    /// The rows of `rect`, from top to bottom, without their padding. What is outside of the frame is
+    /// left out.
+    pub fn rows_mut(&mut self, rect: Rect) -> impl Iterator<Item = &mut [u32]> {
+        let rect = rect.intersect(Rect::new(0, 0, self.width, self.height));
+        let stride = self.stride as usize;
+        self.pixels_mut()
+            .chunks_mut(stride)
+            .skip(rect.y as usize)
+            .take(rect.height as usize)
+            .map(move |row| &mut row[rect.x as usize..rect.right() as usize])
+    }
+
+    /// All the pixels, `y * stride + x` being the index of one: see [`Frame::pixels`].
     pub fn pixels_mut(&mut self) -> &mut [u32] {
         self.written = true;
         // SAFETY: see `pixels`, the frame borrowing the surface mutably.
@@ -550,6 +611,9 @@ impl<W> Frame<'_, W> {
     /// A pixel that differs from the last frame outside of `damage` may not be shown, or flicker.
     ///
     /// A frame that fails to be shown makes the next one redraw everything.
+    ///
+    /// On Wayland, this commits the `wl_surface`. With KMS, it waits for the previous frame to be on
+    /// screen.
     pub fn present(mut self, damage: impl Into<Region>) -> Result<()> {
         let full = Rect::new(0, 0, self.width, self.height);
         let damage = if self.surface.history.is_empty() {
@@ -711,7 +775,7 @@ mod tests {
             }),
             history: DamageHistory::default(),
             size: None,
-            _window: (),
+            window: (),
         };
         surface.resize(FULL.width, FULL.height).unwrap();
         (surface, presented)
@@ -723,12 +787,9 @@ mod tests {
 
     /// Fill `region` of the frame.
     fn fill(frame: &mut Frame<'_, ()>, region: Region, color: u32) {
-        let stride = frame.stride();
         for rect in region {
-            for y in rect.y..rect.bottom() {
-                for x in rect.x..rect.right() {
-                    frame.pixels_mut()[(y * stride + x) as usize] = color;
-                }
+            for row in frame.rows_mut(rect) {
+                row.fill(color);
             }
         }
     }
@@ -887,5 +948,33 @@ mod tests {
         let error = Error::platform("open", io::Error::from(io::ErrorKind::NotFound));
         let source = error.source().and_then(|e| e.downcast_ref::<io::Error>());
         assert_eq!(source.unwrap().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn rows_are_those_of_the_rectangle() {
+        let (mut surface, _) = surface(1);
+        let mut frame = begin(&mut surface);
+        for (y, row) in (1..).zip(frame.rows_mut(Rect::new(2, 1, 9, 9))) {
+            assert_eq!(row.len(), 2, "clipped, without padding");
+            row.fill(y);
+        }
+        let mut expected = [0; 7 * 2 + 4];
+        expected[7 + 2..7 + 4].fill(1);
+        expected[14 + 2..14 + 4].fill(2);
+        assert_eq!(frame.pixels(), expected);
+        for outside in [
+            Rect::new(4, 0, 1, 1),
+            Rect::new(0, 3, 1, 1),
+            Rect::default(),
+        ] {
+            assert_eq!(frame.rows_mut(outside).count(), 0, "{outside:?}");
+        }
+    }
+
+    #[test]
+    fn colors_are_packed_in_memory_order() {
+        let bytes = |format: Format| format.pack(1, 2, 3, 4).to_ne_bytes();
+        assert_eq!(bytes(Format::Bgra8), [3, 2, 1, 4]);
+        assert_eq!(bytes(Format::Rgba8), [1, 2, 3, 4]);
     }
 }
