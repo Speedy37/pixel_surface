@@ -267,7 +267,7 @@ impl Backend for X11Backend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         self.wait();
         if matches!(self.pixels, Pixels::Shm(None)) {
             // A new memfd reads as zeros, as the fallback vector.
@@ -285,7 +285,7 @@ impl Backend for X11Backend {
             Pixels::Shm(segment) => segment.as_ref().expect("created above").memory.as_ptr(),
             Pixels::Wire(pixels) => pixels.as_mut_ptr(),
         };
-        Ok(Acquired {
+        Ok(Some(Acquired {
             index: 0,
             ptr,
             stride: self.size.0,
@@ -294,7 +294,7 @@ impl Backend for X11Backend {
             } else {
                 Contents::History
             },
-        })
+        }))
     }
 
     fn present(&mut self, _index: u8, damage: Region) -> Result<()> {

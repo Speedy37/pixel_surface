@@ -155,7 +155,7 @@ impl Backend for AppleBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         let free = |buffers: &[Buffer], shown| {
             (0..buffers.len()).find(|&i| Some(i) != shown && !buffers[i].surface.is_in_use())
         };
@@ -192,17 +192,17 @@ impl Backend for AppleBackend {
                     .lock(IOSurfaceLockOptions::empty(), core::ptr::null_mut())
             };
             if status != 0 {
-                return Err(Error::platform("IOSurfaceLock", status));
+                return Err(Error::platform("IOSurfaceLock", format!("status {status}")));
             }
             buffer.locked = true;
         }
-        Ok(Acquired {
+        Ok(Some(Acquired {
             index: index as u8,
             ptr: buffer.surface.base_address().as_ptr().cast(),
             stride: (buffer.surface.bytes_per_row() / 4) as u32,
             // Not promised zero-filled when new.
             contents: Contents::History,
-        })
+        }))
     }
 
     fn present(&mut self, index: u8, _damage: Region) -> Result<()> {

@@ -56,7 +56,7 @@ fn drm_err(call: &'static str) -> impl FnOnce(io::Error) -> Error {
             e.raw_os_error(),
             Some(libc_errno::EACCES | libc_errno::EPERM)
         ) {
-            Error::Lost
+            Error::Unavailable
         } else {
             Error::platform(call, e)
         }
@@ -571,7 +571,7 @@ impl Backend for KmsBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         let index = if self.flip == Flip::None {
             // The single buffer, shown while written.
             match self.screen.shown {
@@ -582,13 +582,13 @@ impl Backend for KmsBackend {
             self.free_frame()?
         };
         let frame = &self.frames[index];
-        Ok(Acquired {
+        Ok(Some(Acquired {
             index: index as u8,
             ptr: frame.map.as_ptr(),
             stride: frame.dumb.pitch() / 4,
             // Not promised zero-filled when new.
             contents: Contents::History,
-        })
+        }))
     }
 
     fn present(&mut self, index: u8, damage: Region) -> Result<()> {
@@ -608,11 +608,11 @@ impl Backend for KmsBackend {
                 self.modeset = false;
                 Ok(())
             }
-            Err(Error::Lost) => {
+            Err(Error::Unavailable) => {
                 // Set the mode again once the device is back.
                 self.modeset = true;
                 self.screen = Screen::default();
-                Err(Error::Lost)
+                Err(Error::Unavailable)
             }
             Err(e) => Err(e),
         }

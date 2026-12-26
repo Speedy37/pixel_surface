@@ -165,8 +165,8 @@ impl Backend for WebBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
-        Ok(Acquired {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
+        Ok(Some(Acquired {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
             stride: self.width,
@@ -175,7 +175,7 @@ impl Backend for WebBackend {
             } else {
                 Contents::History
             },
-        })
+        }))
     }
 
     fn present(&mut self, _index: u8, damage: Region) -> Result<()> {

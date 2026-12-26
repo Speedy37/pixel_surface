@@ -4,7 +4,7 @@
 
 #![expect(clippy::print_stdout, reason = "An example")]
 
-use std::{num::NonZeroU32, rc::Rc, time::Instant};
+use std::{rc::Rc, time::Instant};
 
 use pixel_surface::{Alpha, Format, Rect, Region, Surface};
 use winit::{
@@ -51,9 +51,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                let width = NonZeroU32::new(size.width).map_or(1, NonZeroU32::get);
-                let height = NonZeroU32::new(size.height).map_or(1, NonZeroU32::get);
-                surface.resize(width, height).unwrap();
+                surface.resize(size.width, size.height).unwrap();
                 self.previous = None;
                 window.request_redraw();
             }
@@ -76,9 +74,14 @@ impl ApplicationHandler for App {
                 let damage = self
                     .previous
                     .map_or(Region::ALL, |previous| Region::from([previous, square]));
-                self.previous = Some(square);
 
-                let mut frame = surface.begin().unwrap();
+                let Some(mut frame) = surface.begin().unwrap() else {
+                    // Without a size, the next resize starts again.
+                    if size.width > 0 && size.height > 0 {
+                        window.request_redraw();
+                    }
+                    return;
+                };
                 let format = frame.format();
                 let redraw = frame.redraw(damage);
                 let stride = frame.stride();
@@ -113,6 +116,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 frame.present(damage).unwrap();
+                self.previous = Some(square);
 
                 self.frames += 1;
                 if self.max_frames.is_some_and(|max| self.frames >= max) {

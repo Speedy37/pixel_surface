@@ -114,11 +114,11 @@ impl Backend for Win32Backend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         // GDI batches its calls: the pending `BitBlt` must read the pixels before they change.
         // SAFETY: no precondition.
         unsafe { GdiFlush() };
-        Ok(Acquired {
+        Ok(Some(Acquired {
             index: 0,
             ptr: self.bits,
             stride: self.width,
@@ -127,7 +127,7 @@ impl Backend for Win32Backend {
             } else {
                 Contents::History
             },
-        })
+        }))
     }
 
     fn present(&mut self, _index: u8, damage: Region) -> Result<()> {

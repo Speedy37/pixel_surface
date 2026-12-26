@@ -16,6 +16,7 @@ use std::{
     os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd},
     ptr::{NonNull, null_mut},
     sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
 };
 
 use ndk_sys::{
@@ -136,6 +137,9 @@ unsafe fn function<F: Copy>(symbol: NonNull<c_void>) -> F {
 const CPU_USAGE: u64 = AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0
     | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN.0;
 
+/// How long to wait for the composer to release a buffer.
+const WAIT_FOR_RELEASE: Duration = Duration::from_millis(100);
+
 enum BufferState {
     /// Usable once the fence signals.
     Free(Option<OwnedFd>),
@@ -245,7 +249,7 @@ impl ControlBackend {
         let status = unsafe { (self.api.allocate)(&desc, &mut buffer) };
         NonNull::new(buffer)
             .filter(|_| status == 0)
-            .ok_or_else(|| Error::platform("AHardwareBuffer_allocate", status))
+            .ok_or_else(|| Error::platform("AHardwareBuffer_allocate", format!("status {status}")))
     }
 }
 
@@ -280,8 +284,9 @@ impl Backend for ControlBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         self.collect_releases();
+        let deadline = Instant::now() + WAIT_FOR_RELEASE;
         let free = |buffers: &[(NonNull<AHardwareBuffer>, BufferState)]| {
             buffers
                 .iter()
@@ -295,6 +300,10 @@ impl Backend for ControlBackend {
                 self.buffers.len() - 1
             }
             None => loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ok(None);
+                }
                 {
                     let released = self
                         .shared
@@ -302,7 +311,7 @@ impl Backend for ControlBackend {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     if released.buffers.is_empty() {
-                        drop(self.shared.condvar.wait(released));
+                        drop(self.shared.condvar.wait_timeout(released, left));
                     }
                 }
                 self.collect_releases();
@@ -329,20 +338,23 @@ impl Backend for ControlBackend {
             };
             if status != 0 || ptr.is_null() {
                 *state = BufferState::Free(None);
-                return Err(Error::platform("AHardwareBuffer_lock", status));
+                return Err(Error::platform(
+                    "AHardwareBuffer_lock",
+                    format!("status {status}"),
+                ));
             }
             let mut desc = core::mem::MaybeUninit::<AHardwareBuffer_Desc>::zeroed();
             // SAFETY: a valid buffer and out pointer.
             unsafe { (self.api.describe)(buffer.as_ptr(), desc.as_mut_ptr()) };
             // SAFETY: filled by `describe`.
             let stride = unsafe { desc.assume_init() }.stride;
-            return Ok(Acquired {
+            return Ok(Some(Acquired {
                 index: index as u8,
                 ptr: ptr.cast(),
                 stride,
                 // Not promised zero-filled when new.
                 contents: Contents::History,
-            });
+            }));
         }
         // Locked by a frame dropped without being presented: unlock and lock it again.
         let mut fence = -1;
@@ -360,7 +372,10 @@ impl Backend for ControlBackend {
         // SAFETY: locked by `acquire`, the fence signals when the CPU writes are visible.
         let status = unsafe { (self.api.unlock)(buffer.as_ptr(), &mut fence) };
         if status != 0 {
-            return Err(Error::platform("AHardwareBuffer_unlock", status));
+            return Err(Error::platform(
+                "AHardwareBuffer_unlock",
+                format!("status {status}"),
+            ));
         }
         self.buffers[index].1 = BufferState::Shown;
         let replaced = self.shown.replace(index);
@@ -514,7 +529,10 @@ impl LockBackend {
             ndk_sys::ANativeWindow_lock(window.as_ptr(), buffer.as_mut_ptr(), &mut dirty)
         };
         if status != 0 {
-            return Err(Error::platform("ANativeWindow_lock", status));
+            return Err(Error::platform(
+                "ANativeWindow_lock",
+                format!("status {status}"),
+            ));
         }
         // SAFETY: filled by a successful lock.
         let buffer = unsafe { buffer.assume_init() };
@@ -547,7 +565,10 @@ impl LockBackend {
         // SAFETY: locked above.
         let status = unsafe { ndk_sys::ANativeWindow_unlockAndPost(window.as_ptr()) };
         if status != 0 {
-            return Err(Error::platform("ANativeWindow_unlockAndPost", status));
+            return Err(Error::platform(
+                "ANativeWindow_unlockAndPost",
+                format!("status {status}"),
+            ));
         }
         Ok(())
     }
@@ -581,7 +602,10 @@ impl Backend for AndroidBackend {
                     )
                 };
                 if status != 0 {
-                    return Err(Error::platform("ANativeWindow_setBuffersGeometry", status));
+                    return Err(Error::platform(
+                        "ANativeWindow_setBuffersGeometry",
+                        format!("status {status}"),
+                    ));
                 }
                 lock.pixels = vec![0; width as usize * height as usize];
                 lock.size = (width, height);
@@ -591,10 +615,10 @@ impl Backend for AndroidBackend {
         }
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         match &mut self.inner {
             Inner::Control(control) => control.acquire(),
-            Inner::Lock(lock) => Ok(lock.acquire()),
+            Inner::Lock(lock) => Ok(Some(lock.acquire())),
         }
     }
 

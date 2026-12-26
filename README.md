@@ -16,7 +16,9 @@ surface.resize(width, height)?;
 
 // Each frame: what changes, `Region::ALL` for everything.
 let damage = [Rect::new(10, 10, 100, 100), Rect::new(500, 400, 20, 20)];
-let mut frame = surface.begin()?;
+let Some(mut frame) = surface.begin()? else {
+    return Ok(()); // nothing to draw in for now, try again later
+};
 let stride = frame.stride(); // in pixels, can be more than the width
 for rect in frame.redraw(damage) { // the damage, and what this buffer missed
     let pixels = frame.pixels_mut(); // `u32` pixels in `frame.format()`
@@ -39,6 +41,11 @@ frame.present(damage)?;
 - **Redraw region.** The buffer you get may be a few frames old. `Frame::redraw(damage)` adds to the
   damage what the buffer missed: once presented, every pixel inside must match the new frame, and
   those outside already do.
+- **No frame.** `Surface::begin` returns `None` when there is nothing to draw in: the window is
+  minimized, or the compositor kept all the buffers for 100 ms. Keep your damage for the next frame.
+- **Errors.** `Error::Lost` asks for a new surface, `Error::Unavailable` to try again later. After
+  any other one, trying another frame is allowed, and redraws everything if the last one was not
+  shown.
 - **Native format.** `Surface::format` is `Bgra8` everywhere but on Android and the web, which are
   `Rgba8`. A pixel is a `u32`: in `Bgra8`, it reads `0xAARRGGBB`.
 - **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): index pixels
@@ -74,8 +81,8 @@ frame.present(damage)?;
 - **KMS**: `Surface::from_drm` takes an open DRM device, `/dev/dri/card0` for example, and covers
   its first connected screen at the preferred mode, given by `Surface::native_size`. The process must
   be allowed to set the mode: run it from a text console, as root or with the device opened through
-  logind or seatd. When another virtual terminal takes the screen, presenting returns `Error::Lost`;
-  present again once it is back. The screen gets back what it showed when the surface is dropped.
+  logind or seatd. When another virtual terminal takes the screen, presenting returns
+  `Error::Unavailable`; present again once it is back. The screen gets back what it showed when the surface is dropped.
 - **macOS and iOS**: create the surface on the main thread.
 - **Lost frames**: a frame that fails to present makes the next one redraw everything. One dropped
   instead of presented is canceled: its damage belongs to the next one.

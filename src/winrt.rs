@@ -18,6 +18,7 @@ use windows::{
                 D3D11_BOX, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
                 ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
             },
+            Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET},
         },
         System::WinRT::{
             Composition::{
@@ -34,7 +35,11 @@ use windows_numerics::Vector2;
 use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Region, Result};
 
 fn win_err(call: &'static str) -> impl FnOnce(windows::core::Error) -> Error {
-    move |e| Error::platform(call, e)
+    move |e| match e.code() {
+        // The GPU was reset, or its driver updated.
+        DXGI_ERROR_DEVICE_HUNG | DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET => Error::Lost,
+        _ => Error::platform(call, e),
+    }
 }
 
 pub(crate) struct CompositionBackend {
@@ -251,8 +256,8 @@ impl Backend for CompositionBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
-        Ok(Acquired {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
+        Ok(Some(Acquired {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
             stride: self.width,
@@ -261,7 +266,7 @@ impl Backend for CompositionBackend {
             } else {
                 Contents::History
             },
-        })
+        }))
     }
 
     fn present(&mut self, _index: u8, damage: Region) -> Result<()> {

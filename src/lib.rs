@@ -25,7 +25,9 @@
 //! let mut surface = Surface::new(window, Alpha::Opaque)?;
 //! surface.resize(640, 480)?;
 //! let damage = [Rect::new(10, 10, 100, 100), Rect::new(500, 400, 20, 20)];
-//! let mut frame = surface.begin()?;
+//! let Some(mut frame) = surface.begin()? else {
+//!     return Ok(()); // Nothing to draw in for now, try again later.
+//! };
 //! let stride = frame.stride();
 //! for rect in frame.redraw(damage) {
 //!     let pixels = frame.pixels_mut();
@@ -197,11 +199,14 @@ impl Rect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u8);
 
+/// What went wrong. After [`Error::Lost`], the surface must be created again; after any other error of
+/// a frame, another one can be tried.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// The window or display handle is of a platform this crate does not support.
     UnsupportedHandle,
-    /// The surface size is zero or larger than the platform allows.
+    /// The surface size is larger than the platform allows, or not the one of the screen (KMS).
     InvalidSize { width: u32, height: u32 },
     /// [`Surface::begin`] was called before a successful [`Surface::resize`].
     NotSized,
@@ -209,26 +214,37 @@ pub enum Error {
     UnsupportedAlpha,
     /// The handle could not be obtained from the window.
     Handle(raw_window_handle::HandleError),
-    /// The screen was given to another process, on a switch to another virtual terminal (KMS).
+    /// The screen can't be used for now: it was given to another process, on a switch to another
+    /// virtual terminal (KMS).
     ///
-    /// Present again once it is back, which sets the mode again.
+    /// Try again later: once it is back, presenting sets the mode again.
+    Unavailable,
+    /// The surface can't show anything anymore, its GPU device being lost (Windows Composition).
+    ///
+    /// Drop it, then create another one.
     Lost,
     /// A native call failed.
-    Platform { call: &'static str, message: String },
+    Platform {
+        call: &'static str,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl Error {
     #[cfg_attr(
-        no_backend,
+        all(no_backend, not(test)),
         expect(
             dead_code,
             reason = "Only the platform backends report native failures"
         )
     )]
-    pub(crate) fn platform(call: &'static str, message: impl fmt::Display) -> Self {
+    pub(crate) fn platform(
+        call: &'static str,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
         Self::Platform {
             call,
-            message: message.to_string(),
+            source: source.into(),
         }
     }
 }
@@ -242,14 +258,23 @@ impl fmt::Display for Error {
             }
             Self::NotSized => f.write_str("the surface must be resized before the first frame"),
             Self::UnsupportedAlpha => f.write_str("the alpha mode is not supported by this window"),
-            Self::Lost => f.write_str("the screen was given to another process"),
+            Self::Unavailable => f.write_str("the screen is used by another process"),
+            Self::Lost => f.write_str("the surface is lost and must be created again"),
             Self::Handle(err) => write!(f, "{err}"),
-            Self::Platform { call, message } => write!(f, "{call} failed: {message}"),
+            Self::Platform { call, source } => write!(f, "{call} failed: {source}"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Handle(err) => Some(err),
+            Self::Platform { source, .. } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<raw_window_handle::HandleError> for Error {
     fn from(err: raw_window_handle::HandleError) -> Self {
@@ -296,8 +321,8 @@ pub(crate) trait Backend {
     /// Drop the buffers of the previous size: the next [`Backend::acquire`] creates new ones.
     fn resize(&mut self, width: u32, height: u32) -> Result<()>;
 
-    /// Get a buffer the compositor is done with.
-    fn acquire(&mut self) -> Result<Acquired>;
+    /// Get a buffer the compositor is done with, `None` when it kept them all for too long.
+    fn acquire(&mut self) -> Result<Option<Acquired>>;
 
     /// Show the acquired buffer, the pixels outside `damage` being the same as the previously shown buffer.
     fn present(&mut self, index: u8, damage: Region) -> Result<()>;
@@ -360,19 +385,23 @@ impl<W> Surface<W> {
 
     /// Set the size of the buffers in physical pixels, a no-op if it did not change.
     ///
+    /// It can be empty, as that of a minimized window: there is no frame to draw then.
+    ///
     /// When the platform fails to, the surface has no size anymore: [`Surface::begin`] returns
     /// [`Error::NotSized`] until a resize succeeds.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         if self.size == Some((width, height)) {
             return Ok(());
         }
-        if width == 0 || height == 0 || width > i16::MAX as u32 || height > i16::MAX as u32 {
+        if width > i16::MAX as u32 || height > i16::MAX as u32 {
             return Err(Error::InvalidSize { width, height });
         }
         // The backend may have dropped its buffers when it fails.
         self.size = None;
         self.history.reset();
-        self.backend.resize(width, height)?;
+        if width > 0 && height > 0 {
+            self.backend.resize(width, height)?;
+        }
         self.size = Some((width, height));
         Ok(())
     }
@@ -385,9 +414,18 @@ impl<W> Surface<W> {
     }
 
     /// Start a frame: get a buffer to draw in.
-    pub fn begin(&mut self) -> Result<Frame<'_, W>> {
+    ///
+    /// `None` when there is nothing to draw in for now: the surface is empty, or the compositor kept
+    /// all the buffers for 100 ms, as it may for a hidden window. Skip the frame, and draw another
+    /// one later: what changed is still to be shown, so belongs to its damage.
+    pub fn begin(&mut self) -> Result<Option<Frame<'_, W>>> {
         let (width, height) = self.size.ok_or(Error::NotSized)?;
-        let acquired = self.backend.acquire()?;
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let Some(acquired) = self.backend.acquire()? else {
+            return Ok(None);
+        };
         let age = self.history.age(acquired.index);
         let (age, zero) = match acquired.contents {
             Contents::History => (age, age == 0),
@@ -415,7 +453,7 @@ impl<W> Surface<W> {
             // A frame that was never presented, or lost: the promise of zeros has a cost here.
             frame.pixels_mut().fill(0);
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 }
 
@@ -639,14 +677,17 @@ mod tests {
             Ok(())
         }
 
-        fn acquire(&mut self) -> Result<Acquired> {
+        fn acquire(&mut self) -> Result<Option<Acquired>> {
+            if self.buffers.is_empty() {
+                return Ok(None);
+            }
             self.index = (self.index + 1) % self.buffers.len();
-            Ok(Acquired {
+            Ok(Some(Acquired {
                 index: self.index as u8,
                 ptr: self.buffers[self.index].as_mut_ptr(),
                 stride: self.width + 3,
                 contents: Contents::History,
-            })
+            }))
         }
 
         fn present(&mut self, _index: u8, damage: Region) -> Result<()> {
@@ -676,6 +717,10 @@ mod tests {
         (surface, presented)
     }
 
+    fn begin(surface: &mut Surface<()>) -> Frame<'_, ()> {
+        surface.begin().unwrap().expect("a buffer is free")
+    }
+
     /// Fill `region` of the frame.
     fn fill(frame: &mut Frame<'_, ()>, region: Region, color: u32) {
         let stride = frame.stride();
@@ -691,7 +736,7 @@ mod tests {
     #[test]
     fn a_new_buffer_is_zero_filled() {
         let (mut surface, _) = surface(1);
-        let frame = surface.begin().unwrap();
+        let frame = begin(&mut surface);
         assert_eq!(frame.age(), 0);
         assert_eq!(frame.missed().rects(), [FULL], "everything");
         assert!(frame.pixels().iter().all(|&p| p == 0), "padding included");
@@ -700,10 +745,10 @@ mod tests {
     #[test]
     fn a_presented_buffer_keeps_its_frame() {
         let (mut surface, _) = surface(1);
-        let mut frame = surface.begin().unwrap();
+        let mut frame = begin(&mut surface);
         frame.pixels_mut().fill(7);
         frame.present(Region::ALL).unwrap();
-        let frame = surface.begin().unwrap();
+        let frame = begin(&mut surface);
         assert_eq!(frame.age(), 1);
         let damage = Rect::new(1, 1, 1, 1);
         assert_eq!(frame.redraw(damage).rects(), [damage], "only the damage");
@@ -713,11 +758,11 @@ mod tests {
     #[test]
     fn an_invalidated_buffer_is_zero_filled() {
         let (mut surface, _) = surface(1);
-        let mut frame = surface.begin().unwrap();
+        let mut frame = begin(&mut surface);
         frame.pixels_mut().fill(7);
         frame.present(Region::ALL).unwrap();
         surface.invalidate();
-        let frame = surface.begin().unwrap();
+        let frame = begin(&mut surface);
         assert_eq!(frame.age(), 0);
         assert!(frame.pixels().iter().all(|&p| p == 0));
     }
@@ -732,7 +777,7 @@ mod tests {
                 let damage = Rect::new(n % 4, n % 3, 1, 1);
                 expected[(damage.y * 4 + damage.x) as usize] = n + 1;
 
-                let mut frame = surface.begin().unwrap();
+                let mut frame = begin(&mut surface);
                 let redraw = frame.redraw(damage);
                 for (i, &color) in expected.iter().enumerate() {
                     let pixel = Rect::new(i as u32 % 4, i as u32 / 4, 1, 1);
@@ -758,13 +803,13 @@ mod tests {
     fn the_redraw_region_stays_small() {
         let (mut surface, _) = surface(2);
         for _ in 0..2 {
-            surface.begin().unwrap().present(Region::ALL).unwrap();
+            begin(&mut surface).present(Region::ALL).unwrap();
         }
         for x in [0, 2, 0, 2] {
-            let frame = surface.begin().unwrap();
+            let frame = begin(&mut surface);
             frame.present(Rect::new(x, 0, 1, 1)).unwrap();
         }
-        let frame = surface.begin().unwrap();
+        let frame = begin(&mut surface);
         assert_eq!(
             frame.redraw(Rect::new(0, 2, 1, 1)).rects(),
             [Rect::new(2, 0, 1, 1), Rect::new(0, 2, 1, 1)],
@@ -775,14 +820,14 @@ mod tests {
     #[test]
     fn a_failed_resize_leaves_no_buffer() {
         let (mut surface, _) = surface(1);
-        surface.begin().unwrap().present(Region::ALL).unwrap();
+        begin(&mut surface).present(Region::ALL).unwrap();
         assert!(surface.resize(13, 3).is_err());
         assert!(
             matches!(surface.begin(), Err(Error::NotSized)),
             "the previous buffer is gone"
         );
         surface.resize(4, 3).unwrap();
-        let frame = surface.begin().unwrap();
+        let frame = begin(&mut surface);
         assert_eq!(frame.age(), 0, "a new buffer, even at the previous size");
         assert_eq!(frame.pixels().len(), 7 * 2 + 4);
     }
@@ -790,15 +835,15 @@ mod tests {
     #[test]
     fn a_dropped_frame_is_forgotten() {
         let (mut surface, _) = surface(1);
-        let mut frame = surface.begin().unwrap();
+        let mut frame = begin(&mut surface);
         frame.pixels_mut().fill(7);
         frame.present(Region::ALL).unwrap();
 
-        let mut frame = surface.begin().unwrap();
+        let mut frame = begin(&mut surface);
         frame.pixels_mut()[0] = 9;
         drop(frame);
 
-        let frame = surface.begin().unwrap();
+        let frame = begin(&mut surface);
         assert_eq!(frame.age(), 0, "it doesn't hold a shown frame");
         assert_eq!(frame.missed().rects(), [FULL], "everything");
     }
@@ -806,14 +851,41 @@ mod tests {
     #[test]
     fn a_frame_dropped_unwritten_keeps_its_buffer() {
         let (mut surface, _) = surface(1);
-        surface.begin().unwrap().present(Region::ALL).unwrap();
-        drop(surface.begin().unwrap());
-        assert_eq!(surface.begin().unwrap().age(), 1);
+        begin(&mut surface).present(Region::ALL).unwrap();
+        drop(begin(&mut surface));
+        assert_eq!(begin(&mut surface).age(), 1);
     }
 
     #[test]
     fn a_rectangle_past_the_end_covers_the_rest() {
         let rest = Rect::new(1, 1, u32::MAX, u32::MAX);
         assert_eq!(rest.intersect(FULL), Rect::new(1, 1, 3, 2));
+    }
+
+    #[test]
+    fn an_empty_surface_has_no_frame() {
+        let (mut surface, _) = surface(1);
+        begin(&mut surface).present(Region::ALL).unwrap();
+        for (width, height) in [(0, 0), (4, 0), (0, 3)] {
+            surface.resize(width, height).unwrap();
+            assert!(surface.begin().unwrap().is_none(), "{width}x{height}");
+        }
+        surface.resize(4, 3).unwrap();
+        assert_eq!(begin(&mut surface).missed().rects(), [FULL]);
+    }
+
+    #[test]
+    fn no_frame_without_a_free_buffer() {
+        let (mut surface, _) = surface(0);
+        assert!(surface.begin().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_platform_error_keeps_its_source() {
+        use std::{error::Error as _, io};
+
+        let error = Error::platform("open", io::Error::from(io::ErrorKind::NotFound));
+        let source = error.source().and_then(|e| e.downcast_ref::<io::Error>());
+        assert_eq!(source.unwrap().kind(), io::ErrorKind::NotFound);
     }
 }

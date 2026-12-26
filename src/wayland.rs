@@ -6,6 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use raw_window_handle::{WaylandDisplayHandle, WaylandWindowHandle};
@@ -51,10 +52,14 @@ pub(crate) struct WaylandBackend {
     conn: Connection,
 }
 
-/// Read the events already in the socket, if any, without blocking.
-fn read_available(conn: &Connection) {
+/// How long to wait for the compositor to release a buffer.
+const WAIT_FOR_RELEASE: Duration = Duration::from_millis(100);
+
+/// Read the events of the socket, waiting for some up to `timeout`.
+fn read_events(conn: &Connection, timeout: Duration) -> Result<(), WaylandError> {
     let Some(guard) = conn.prepare_read() else {
-        return;
+        // Events are already there, to dispatch.
+        return Ok(());
     };
     // `read` waits for the other threads that prepared a read, and an idle one only reads when
     // events arrive: without any, the read is canceled by dropping the guard.
@@ -62,14 +67,18 @@ fn read_available(conn: &Connection) {
         guard.connection_fd(),
         PollFlags::IN,
     )];
-    let now = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
+    let timeout = Timespec {
+        tv_sec: timeout.as_secs() as _,
+        tv_nsec: timeout.subsec_nanos() as _,
     };
-    let readable = rustix::event::poll(&mut fds, Some(&now)).is_ok_and(|ready| ready > 0);
-    if readable {
-        // `WouldBlock` when another thread read them first.
-        let _ = guard.read();
+    let readable = rustix::event::poll(&mut fds, Some(&timeout)).is_ok_and(|ready| ready > 0);
+    if !readable {
+        return Ok(());
+    }
+    match guard.read() {
+        // Another thread read them first.
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        result => result.map(|_| ()),
     }
 }
 
@@ -122,10 +131,10 @@ impl WaylandBackend {
         }
     }
 
-    /// Handle the releases already sent by the compositor, without blocking.
-    fn poll_releases(&mut self) -> Result<()> {
+    /// Handle the releases sent by the compositor, waiting for an event up to `timeout`.
+    fn poll_releases(&mut self, timeout: Duration) -> Result<()> {
         self.flush()?;
-        read_available(&self.conn);
+        read_events(&self.conn, timeout).map_err(|e| Error::platform("wl_display_read", e))?;
         self.queue
             .dispatch_pending(&mut State)
             .map_err(|e| Error::platform("wl_display_dispatch", e))?;
@@ -173,8 +182,9 @@ impl Backend for WaylandBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
-        self.poll_releases()?;
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
+        self.poll_releases(Duration::ZERO)?;
+        let deadline = Instant::now() + WAIT_FOR_RELEASE;
         let mut contents = Contents::History;
         let index = loop {
             if let Some(index) = self
@@ -190,16 +200,18 @@ impl Backend for WaylandBackend {
                 contents = Contents::Zeroed;
                 break self.buffers.len() - 1;
             }
-            self.queue
-                .blocking_dispatch(&mut State)
-                .map_err(|e| Error::platform("wl_display_dispatch", e))?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            self.poll_releases(left)?;
         };
-        Ok(Acquired {
+        Ok(Some(Acquired {
             index: index as u8,
             ptr: self.buffers[index].memory.as_ptr(),
             stride: self.size.0,
             contents,
-        })
+        }))
     }
 
     fn present(&mut self, index: u8, damage: Region) -> Result<()> {
@@ -277,7 +289,7 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for State {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::net::UnixStream, sync::mpsc, thread, time::Duration};
+    use std::{os::unix::net::UnixStream, sync::mpsc, thread};
 
     use super::*;
 
@@ -294,8 +306,7 @@ mod tests {
             .spawn({
                 let conn = conn.clone();
                 move || {
-                    read_available(&conn);
-                    let _ = done.send(());
+                    let _ = done.send(read_events(&conn, Duration::ZERO).is_ok());
                 }
             })
             .unwrap();
@@ -303,6 +314,20 @@ mod tests {
         // Lets a blocked reader go, for the test to fail instead of hanging.
         drop(idle_reader);
         reader.join().unwrap();
-        assert!(result.is_ok(), "blocked by the other reader");
+        assert_eq!(result, Ok(true), "blocked by the other reader");
+    }
+
+    #[test]
+    fn waiting_for_events_ends() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).expect("needs libwayland-client");
+        let start = Instant::now();
+        read_events(&conn, Duration::from_millis(20)).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(20), "waited");
+        drop(server);
+        assert!(
+            read_events(&conn, Duration::from_millis(20)).is_err(),
+            "the compositor is gone"
+        );
     }
 }

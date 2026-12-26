@@ -52,9 +52,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let square = Rect::new(x as u32, y as u32, SQUARE, SQUARE);
         let damage = previous.map_or(Region::ALL, |previous| Region::from([previous, square]));
-        previous = Some(square);
 
-        let mut frame_buffer = surface.begin()?;
+        let Some(mut frame_buffer) = surface.begin()? else {
+            continue;
+        };
         let redraw = frame_buffer.redraw(damage);
         let stride = frame_buffer.stride();
         if frame < 4 {
@@ -82,6 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Waits for the previous flip: paced at the refresh rate.
         frame_buffer.present(damage)?;
+        previous = Some(square);
     }
     let elapsed = start.elapsed();
     println!(

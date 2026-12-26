@@ -10,7 +10,7 @@ use raw_window_handle::OrbitalWindowHandle;
 use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Region, Result};
 
 fn redox_err(call: &'static str) -> impl FnOnce(syscall::Error) -> Error {
-    move |e| Error::platform(call, e)
+    move |e| Error::platform(call, e.to_string())
 }
 
 /// The pixels of the window, mapped.
@@ -101,7 +101,7 @@ impl Backend for OrbitalBackend {
         Ok(())
     }
 
-    fn acquire(&mut self) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Option<Acquired>> {
         let window = self.window_size()?;
         if window == self.size {
             if self
@@ -113,7 +113,7 @@ impl Backend for OrbitalBackend {
                 self.mapped_last = false;
             }
             let mapping = self.mapping.as_ref().expect("mapped above");
-            return Ok(Acquired {
+            return Ok(Some(Acquired {
                 index: 0,
                 ptr: mapping.ptr.as_ptr(),
                 stride: window.0,
@@ -123,19 +123,19 @@ impl Backend for OrbitalBackend {
                 } else {
                     Contents::Lost
                 },
-            });
+            }));
         }
         // The window isn't of the new size yet.
         self.mapping = None;
         self.mapped_last = false;
         self.pixels
             .resize(self.size.0 as usize * self.size.1 as usize, 0);
-        Ok(Acquired {
+        Ok(Some(Acquired {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
             stride: self.size.0,
             contents: Contents::Lost,
-        })
+        }))
     }
 
     fn present(&mut self, _index: u8, _damage: Region) -> Result<()> {

@@ -22,7 +22,7 @@ x11-dlopen = ["x11", "x11rb?/dl-libxcb", "tiny-xlib?/dlopen"]
 kms = ["dep:drm", "dep:drm-ffi"]
 
 [dependencies]
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", features = ["std"] }
 
 [target.'cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios", target_os = "redox"))))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "mm", "shm"] }
