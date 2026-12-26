@@ -382,7 +382,8 @@ pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
         image: Image::new(0, 0, [0; 3]),
         random: Random(1),
         // The GPU that stretches also mixes a trace of the next pixel, even at the same size.
-        tolerance: u8::from(stretched),
+        // Twice, across and down, at the corners.
+        tolerance: if stretched { 2 } else { 0 },
     };
 
     test.resize(width, height);
