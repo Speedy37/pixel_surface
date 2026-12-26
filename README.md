@@ -58,18 +58,28 @@ frame.present(damage)?;
 
 ## Platforms
 
-| Platform | How the frame is shown | Copied | Fallback | Copied by the fallback | CI |
-|---|---|---|---|---|---|
-| X11 | MIT-SHM segment passed by fd | the damage, by the server | `PutImage` over the socket | the damage, to the socket then by the server | e2e |
-| Wayland | `wl_shm` buffers, `damage_buffer` | nothing | full damage before `wl_surface` v4 | nothing | e2e |
-| Win32 | DIB section, `BitBlt` | the damage | | | e2e |
-| Win32 transparent, WinRT | `CompositionDrawingSurface`, `UpdateSubresource` of D3D11 | the damage, to a texture | WARP without GPU | the damage | e2e, blending too |
-| macOS | `IOSurface` as the contents of a `CALayer` | nothing | | | e2e |
-| iOS | as macOS | nothing | | | builds |
-| Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | nothing | `ANativeWindow_lock` | the damage, or more if the system asks | e2e, both, in an emulator (Android 15 and 8.1) |
-| Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | nothing | legacy page flip, `drmModeDirtyFB` | nothing | builds |
-| Web | `putImageData`, viewing the wasm memory | the damage, to the canvas | with threads, through a JavaScript array | the rows of the damage, then the damage | e2e, in Chrome and Firefox, without threads |
-| Redox | the mapped pixels of the Orbital window | nothing | a buffer of ours, while the window resizes | everything | builds |
+| Platform | How the frame is shown | Copied | CI |
+|---|---|---|---|
+| X11 | MIT-SHM segment passed by fd | the damage, by the server | e2e |
+| - without shared memory | `PutImage` over the socket | the damage, to the socket then by the server | e2e |
+| Wayland | `wl_shm` buffers, `damage_buffer` | nothing | e2e |
+| - `wl_surface` before v4 | the same, all of it damaged | nothing | builds |
+| Win32 | DIB section, `BitBlt` | the damage | e2e |
+| Win32 transparent, WinRT | `CompositionDrawingSurface`, `UpdateSubresource` of D3D11 | the damage, to a texture | e2e, blending too |
+| - without GPU | the same, with WARP | the damage, to a texture | builds |
+| macOS | `IOSurface` as the contents of a `CALayer` | nothing | e2e |
+| iOS | as macOS | nothing | builds |
+| Android | `ASurfaceControl` + `AHardwareBuffer` | nothing | e2e, in an emulator (Android 15) |
+| - before Android 10 | `ANativeWindow_lock` | the damage, or more if the system asks | e2e, in an emulator (Android 8.1) |
+| Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | nothing | builds |
+| - without atomic KMS | legacy page flip, or `drmModeDirtyFB` when the driver can't flip | nothing | builds |
+| Web | `putImageData`, viewing the wasm memory | the damage, to the canvas | e2e, in Chrome and Firefox |
+| - with threads | `putImageData` of a JavaScript array | the rows of the damage, then the damage | not built |
+| Redox | the mapped pixels of the Orbital window | nothing | builds |
+| - while the window resizes | a buffer of ours | everything | builds |
+
+The lines that start with a dash are the fallbacks of the platform above, chosen when the surface is
+created or while it runs.
 
 "Copied" is what moves between the pixels you draw and those the compositor, or the screen, reads. The
 compositor then does its own work: on Wayland, one that uses the GPU usually uploads the damage to it.
