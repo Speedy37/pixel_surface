@@ -141,12 +141,14 @@ impl Rect {
         }
     }
 
+    /// `x + width`, or `u32::MAX` when it is larger.
     pub const fn right(&self) -> u32 {
-        self.x + self.width
+        self.x.saturating_add(self.width)
     }
 
+    /// `y + height`, or `u32::MAX` when it is larger.
     pub const fn bottom(&self) -> u32 {
-        self.y + self.height
+        self.y.saturating_add(self.height)
     }
 
     pub const fn is_empty(&self) -> bool {
@@ -719,5 +721,12 @@ mod tests {
         surface.begin(None).unwrap().present().unwrap();
         drop(surface.begin(None).unwrap());
         assert_eq!(surface.begin(None).unwrap().age(), 1);
+    }
+
+    #[test]
+    fn a_rectangle_past_the_end_covers_the_rest() {
+        let full = Rect::new(0, 0, 4, 3);
+        let rest = Rect::new(1, 1, u32::MAX, u32::MAX);
+        assert_eq!(rest.intersect(full), Rect::new(1, 1, 3, 2));
     }
 }
