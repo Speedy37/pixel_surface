@@ -165,6 +165,8 @@ In short:
 | `x11-dlopen` | yes | load `libxcb`, `libX11` and `libX11-xcb` at runtime, instead of linking them |
 | `kms` | yes | screens without display server on Linux |
 
+Needs Rust 1.95 or later.
+
 Without the `-dlopen` features, building needs the development files of the libraries, found with
 `pkg-config` (`libwayland-dev`, `libxcb1-dev`, `libx11-dev` and `libx11-xcb-dev` on Debian and
 Ubuntu). With `x11-dlopen`, `libX11` is loaded before `main`, by `tiny-xlib`, whether X11 is used

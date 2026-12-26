@@ -1,13 +1,14 @@
 [package]
 name = "pixel_surface"
 description = "Present CPU rendered pixels to a window with as few copies as the platform allows."
-version = "0.0.1"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.95"
 repository = "https://github.com/Speedy37/pixel_surface"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["framebuffer", "software", "render", "window"]
+exclude = ["/.github", "/.gitignore", "/clippy.toml", "/scripts", "/tests"]
 
 [features]
 default = ["wayland", "wayland-dlopen", "x11", "x11-dlopen", "kms"]
