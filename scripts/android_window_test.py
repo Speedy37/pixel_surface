@@ -37,7 +37,8 @@ def latest(folder):
 def build(sdk, abi, work):
     """Build the app, signed with a key made for it."""
     target = TARGETS[abi]
-    linker = latest(sdk / "ndk") / f"toolchains/llvm/prebuilt/linux-x86_64/bin/{target}28-clang"
+    # The minimum of the manifest: from 28, the library has relocations that Android 8 ignores.
+    linker = latest(sdk / "ndk") / f"toolchains/llvm/prebuilt/linux-x86_64/bin/{target}26-clang"
     env = os.environ | {f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER": str(linker)}
     command = ["cargo", "build", "--example", "android_window_test", "--target", target]
     subprocess.run(command, cwd=ROOT, env=env, check=True)
