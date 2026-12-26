@@ -7,7 +7,8 @@ rust-version = "1.95"
 repository = "https://github.com/Speedy37/pixel_surface"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["framebuffer", "software", "render", "window"]
+keywords = ["framebuffer", "software-rendering", "pixels", "windowing", "winit"]
+categories = ["graphics", "gui", "rendering"]
 exclude = ["/.github", "/.gitignore", "/scripts", "/tests"]
 
 [features]
