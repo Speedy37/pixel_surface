@@ -219,10 +219,12 @@ impl Test {
             self.pump();
             let shown = capture::capture(&self.window, width, height)?;
             assert_eq!(shown.len(), self.image.pixels.len(), "size of the capture");
-            let mut wrong = (0..)
+            let wrong: Vec<u32> = (0..)
                 .zip(shown.iter().zip(&self.image.pixels))
-                .filter(|(_, (shown, expected))| shown != expected);
-            let Some((i, (first, expected))) = wrong.next() else {
+                .filter(|(_, (shown, expected))| shown != expected)
+                .map(|(i, _)| i)
+                .collect();
+            let Some(&first) = wrong.first() else {
                 return Some(shown);
             };
             if Instant::now() >= deadline {
@@ -233,11 +235,18 @@ impl Test {
                     height,
                     &self.image.pixels,
                 );
+                let left = wrong.iter().map(|i| i % width).min().unwrap();
+                let right = wrong.iter().map(|i| i % width).max().unwrap();
                 panic!(
-                    "{step}: {} wrong pixels, the first at {},{}: {first:?} instead of {expected:?}",
-                    1 + wrong.count(),
-                    i % width,
-                    i / width,
+                    "{step}: {} wrong pixels, x {left} to {right}, y {} to {}, the first at {},{}: \
+                     {:?} instead of {:?}",
+                    wrong.len(),
+                    first / width,
+                    wrong[wrong.len() - 1] / width,
+                    first % width,
+                    first / width,
+                    shown[first as usize],
+                    self.image.pixels[first as usize],
                 );
             }
             thread::sleep(Duration::from_millis(50));

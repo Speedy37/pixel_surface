@@ -188,8 +188,28 @@ def run(adb, level, transparent, images):
     if not passed and images:
         images.mkdir(parents=True, exist_ok=True)
         (images / "whole-screen.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    if not passed:
+        windows = visible_windows(adb)
+        print(windows, flush=True)
+        report(windows)
     adb("shell", "am", "force-stop", PACKAGE)
     return passed
+
+
+def app_log(adb):
+    tags = ("RustStdoutStderr", "RustPanic", "AndroidRuntime", "DEBUG")
+    return adb.text("logcat", "-d", "-s", *tags, check=False)
+
+
+def visible_windows(adb):
+    """The names and places of the windows on the screen, to know what covers the app."""
+    windows = re.split(r"\n  Window #", adb.text("shell", "dumpsys", "window", "windows", check=False))
+    lines = []
+    for window in windows[1:]:
+        if re.search(r"isVisible=true|isOnScreen=true", window):
+            frame = re.search(r"\bm?[fF]rame=(\S+)", window)
+            lines.append(f"{window.splitlines()[0]} {frame[1] if frame else ''}")
+    return "\n".join(["windows on the screen:", *lines])
 
 
 def report(error):
@@ -247,7 +267,7 @@ def main():
             print(f"== API {level}, {name}", flush=True)
             folder = images and Path(images) / f"android-{level}-{name}"
             passed &= run(adb, level, transparent, folder)
-            log = adb.text("logcat", "-d", "-s", "RustStdoutStderr", "RustPanic", "DEBUG")
+            log = app_log(adb)
             print(log, flush=True)
             if not passed:
                 report(log)
@@ -255,6 +275,10 @@ def main():
         report(repr(error))
         if emulator:
             print((work / "emulator.log").read_text()[-4000:], flush=True)
+            if emulator.poll() is None:
+                log = app_log(adb)
+                print(log, flush=True)
+                report(log)
         raise
     finally:
         if emulator:
