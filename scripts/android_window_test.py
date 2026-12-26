@@ -122,19 +122,19 @@ def wait_for(adb, emulator, expected, *command):
         time.sleep(2)
 
 
-def wait_for_boot(adb, emulator):
-    booted = ("1", "getprop", "sys.boot_completed")
-    wait_for(adb, emulator, *booted)
-    # Recent versions ignore hw.mainKeys, and draw a handle over the window. Android reads this
-    # property when it starts, so restart it, but not the kernel.
-    adb("root")
-    adb("wait-for-device")
-    adb("shell", "setprop qemu.hw.mainkeys 1; stop; setprop sys.boot_completed 0; start")
-    wait_for(adb, emulator, *booted)
+def wait_for_boot(adb, emulator, level):
+    wait_for(adb, emulator, "1", "getprop", "sys.boot_completed")
     # A window has the focus: the home screen is there.
     wait_for(adb, emulator, "mCurrentFocus=Window{", "dumpsys", "window")
     # No dialog over the window when something else is slow or crashes.
     adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+    if level >= 30:
+        # These versions ignore hw.mainKeys, and draw the navigation bar over the window. With
+        # gestures it only has a handle, which goes away with the home and recents buttons.
+        gestures = "com.android.internal.systemui.navbar.gestural"
+        adb("shell", "cmd", "overlay", "enable-exclusive", "--category", gestures)
+        wait_for(adb, emulator, f"[x] {gestures}", "cmd", "overlay", "list")
+        adb("shell", "cmd", "statusbar", "send-disable-flag", "home", "recents")
 
 
 def capture(adb, width, height):
@@ -255,7 +255,7 @@ def main():
             adb.command += ["-s", "emulator-5580"]
             emulator = start_emulator(sdk, options.emulator, work)
             apk = build(sdk, "x86_64", work)
-            wait_for_boot(adb, emulator)
+            wait_for_boot(adb, emulator, options.emulator)
         else:
             apk = build(sdk, adb.text("shell", "getprop", "ro.product.cpu.abi"), work)
         level = int(adb.text("shell", "getprop", "ro.build.version.sdk"))
