@@ -26,7 +26,7 @@ mod app {
 
     #[expect(unsafe_code, reason = "The entry point called by android-activity")]
     #[unsafe(no_mangle)]
-    fn android_main(app: AndroidApp) {
+    extern "Rust" fn android_main(app: AndroidApp) {
         let [api_level, transparent] = host::connect();
         let log = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
