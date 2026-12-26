@@ -10,6 +10,19 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  TARGETS: >-
+    x86_64-pc-windows-msvc
+    x86_64-apple-darwin
+    aarch64-apple-ios
+    aarch64-linux-android
+    armv7-linux-androideabi
+    wasm32-unknown-unknown
+    wasm32-wasip1
+    x86_64-unknown-freebsd
+    x86_64-unknown-netbsd
+    x86_64-unknown-redox
+    aarch64-unknown-linux-gnu
+    x86_64-unknown-linux-musl
 
 defaults:
   run:
@@ -21,19 +34,6 @@ jobs:
     timeout-minutes: 20
     env:
       RUSTDOCFLAGS: -Dwarnings
-      TARGETS: >-
-        x86_64-pc-windows-msvc
-        x86_64-apple-darwin
-        aarch64-apple-ios
-        aarch64-linux-android
-        armv7-linux-androideabi
-        wasm32-unknown-unknown
-        wasm32-wasip1
-        x86_64-unknown-freebsd
-        x86_64-unknown-netbsd
-        x86_64-unknown-redox
-        aarch64-unknown-linux-gnu
-        x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -50,6 +50,24 @@ jobs:
       - run: cargo clippy --example android_window_test --target aarch64-linux-android -- -Dwarnings
       - run: cargo clippy --example ios_window_test --target aarch64-apple-ios -- -Dwarnings
       - run: cargo doc --no-deps
+
+  # The `rust-version` of Cargo.toml.
+  msrv:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          rustup default "$version"
+          rustup target add $TARGETS
+      - run: cargo check --all-targets
+      - name: Check the other targets
+        run: cargo check --lib $(printf -- '--target %s ' $TARGETS)
 
   linux:
     runs-on: ubuntu-26.04

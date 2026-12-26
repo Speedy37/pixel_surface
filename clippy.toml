@@ -1,5 +1,3 @@
-msrv = "1.95"
-
 # Suggest changes of the public API too.
 avoid-breaking-exported-api = false
 
