@@ -411,6 +411,7 @@ impl<W> Surface<W> {
             height,
             age,
             redraw,
+            written: false,
         };
         if zero {
             frame.pixels_mut().fill(0);
@@ -419,7 +420,10 @@ impl<W> Surface<W> {
     }
 }
 
-/// A buffer being written, shown by [`Frame::present`] or dropped unshown.
+/// A buffer being written, shown by [`Frame::present`].
+///
+/// Dropping it cancels the frame: once written, the contents of its buffer are forgotten. Before
+/// Android 10, the platform shows it nonetheless.
 pub struct Frame<'a, W> {
     surface: &'a mut Surface<W>,
     index: u8,
@@ -429,6 +433,16 @@ pub struct Frame<'a, W> {
     height: u32,
     age: u8,
     redraw: Rect,
+    /// The pixels may differ from the frame the history has for this buffer.
+    written: bool,
+}
+
+impl<W> Drop for Frame<'_, W> {
+    fn drop(&mut self) {
+        if self.written {
+            self.surface.history.forget(self.index);
+        }
+    }
 }
 
 impl<W> Frame<'_, W> {
@@ -480,6 +494,7 @@ impl<W> Frame<'_, W> {
     }
 
     pub fn pixels_mut(&mut self) -> &mut [u32] {
+        self.written = true;
         // SAFETY: see `pixels`, the frame borrowing the surface mutably.
         unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len()) }
     }
@@ -492,7 +507,7 @@ impl<W> Frame<'_, W> {
 
     /// Show the frame where only `damage` changed. It must cover every pixel that differs from the
     /// previous frame, and be inside [`Frame::redraw`] for the other buffers to be tracked correctly.
-    pub fn present_damage(self, damage: Rect) -> Result<()> {
+    pub fn present_damage(mut self, damage: Rect) -> Result<()> {
         let damage = damage.intersect(Rect::new(0, 0, self.width, self.height));
         if let Err(e) = self.surface.backend.present(self.index, damage) {
             // The caller rendered the frame as if it were shown: the next one redraws everything.
@@ -500,6 +515,7 @@ impl<W> Frame<'_, W> {
             return Err(e);
         }
         self.surface.history.presented(self.index, damage);
+        self.written = false;
         Ok(())
     }
 }
@@ -679,5 +695,29 @@ mod tests {
         let frame = surface.begin(None).unwrap();
         assert_eq!(frame.age(), 0, "a new buffer, even at the previous size");
         assert_eq!(frame.pixels().len(), 7 * 2 + 4);
+    }
+
+    #[test]
+    fn a_dropped_frame_is_forgotten() {
+        let mut surface = surface();
+        let mut frame = surface.begin(None).unwrap();
+        frame.pixels_mut().fill(7);
+        frame.present().unwrap();
+
+        let mut frame = surface.begin(Some(Rect::new(0, 0, 1, 1))).unwrap();
+        frame.pixels_mut()[0] = 9;
+        drop(frame);
+
+        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        assert_eq!(frame.age(), 0, "it doesn't hold a shown frame");
+        assert_eq!(frame.redraw(), Rect::new(0, 0, 4, 3), "everything");
+    }
+
+    #[test]
+    fn a_frame_dropped_unwritten_keeps_its_buffer() {
+        let mut surface = surface();
+        surface.begin(None).unwrap().present().unwrap();
+        drop(surface.begin(None).unwrap());
+        assert_eq!(surface.begin(None).unwrap().age(), 1);
     }
 }

@@ -20,6 +20,11 @@ impl DamageHistory {
         *self = Self::default();
     }
 
+    /// The buffer doesn't hold the frame it was last presented with anymore.
+    pub fn forget(&mut self, index: u8) {
+        self.shown[index as usize] = 0;
+    }
+
     pub fn age(&self, index: u8) -> u8 {
         let shown = self.shown[index as usize];
         if shown == 0 {
