@@ -200,7 +200,7 @@ pub enum Error {
     UnsupportedHandle,
     /// The surface size is zero or larger than the platform allows.
     InvalidSize { width: u32, height: u32 },
-    /// [`Surface::begin`] was called before [`Surface::resize`].
+    /// [`Surface::begin`] was called before a successful [`Surface::resize`].
     NotSized,
     /// The requested [`Alpha`] mode is not available for this window.
     UnsupportedAlpha,
@@ -359,6 +359,9 @@ impl<W> Surface<W> {
     }
 
     /// Set the size of the buffers in physical pixels, a no-op if it did not change.
+    ///
+    /// When the platform fails to, the surface has no size anymore: [`Surface::begin`] returns
+    /// [`Error::NotSized`] until a resize succeeds.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         if self.size == Some((width, height)) {
             return Ok(());
@@ -366,8 +369,10 @@ impl<W> Surface<W> {
         if width == 0 || height == 0 || width > i16::MAX as u32 || height > i16::MAX as u32 {
             return Err(Error::InvalidSize { width, height });
         }
-        self.backend.resize(width, height)?;
+        // The backend may have dropped its buffers when it fails.
+        self.size = None;
         self.history.reset();
+        self.backend.resize(width, height)?;
         self.size = Some((width, height));
         Ok(())
     }
@@ -579,6 +584,8 @@ mod tests {
     struct Fake {
         pixels: Vec<u32>,
         width: u32,
+        /// Resizing to this width fails, once the previous buffer is gone.
+        refused_width: u32,
     }
 
     impl Backend for Fake {
@@ -587,6 +594,10 @@ mod tests {
         }
 
         fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+            self.pixels.clear();
+            if width == self.refused_width {
+                return Err(Error::InvalidSize { width, height });
+            }
             // Padded rows, garbage in the padding too.
             self.pixels = vec![0xdead_beef; (width as usize + 3) * height as usize];
             self.width = width;
@@ -612,6 +623,7 @@ mod tests {
             backend: Box::new(Fake {
                 pixels: Vec::new(),
                 width: 0,
+                refused_width: 13,
             }),
             history: DamageHistory::default(),
             size: None,
@@ -652,5 +664,20 @@ mod tests {
         let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
         assert_eq!(frame.age(), 0);
         assert!(frame.pixels().iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn a_failed_resize_leaves_no_buffer() {
+        let mut surface = surface();
+        surface.begin(None).unwrap().present().unwrap();
+        assert!(surface.resize(13, 3).is_err());
+        assert!(
+            matches!(surface.begin(None), Err(Error::NotSized)),
+            "the previous buffer is gone"
+        );
+        surface.resize(4, 3).unwrap();
+        let frame = surface.begin(None).unwrap();
+        assert_eq!(frame.age(), 0, "a new buffer, even at the previous size");
+        assert_eq!(frame.pixels().len(), 7 * 2 + 4);
     }
 }
