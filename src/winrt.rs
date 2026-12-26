@@ -116,6 +116,9 @@ impl CompositionBackend {
             target.cast().map_err(win_err("IInspectable"))?,
             dispatcher,
             Alpha::Premultiplied,
+            // The target measures in pixels: a surface that doesn't have the size of the window, while
+            // it's resized, is not scaled but shown from the top left corner.
+            CompositionStretch::None,
         )
     }
 
@@ -133,6 +136,8 @@ impl CompositionBackend {
             target.cast().map_err(win_err("IInspectable"))?,
             None,
             alpha,
+            // The view measures in DIPs: one surface pixel per window pixel, whatever the scale.
+            CompositionStretch::Fill,
         )
     }
 
@@ -153,6 +158,7 @@ impl CompositionBackend {
         target: windows::core::IInspectable,
         dispatcher: Option<DispatcherQueueController>,
         alpha: Alpha,
+        stretch: CompositionStretch,
     ) -> Result<Self> {
         let (device, context) = create_device()?;
         let interop: ICompositorInterop =
@@ -177,10 +183,14 @@ impl CompositionBackend {
         let brush = compositor
             .CreateSurfaceBrushWithSurface(&surface)
             .map_err(win_err("CreateSurfaceBrushWithSurface"))?;
-        // One surface pixel per window pixel, as the visual is the size of the window.
+        brush.SetStretch(stretch).map_err(win_err("SetStretch"))?;
+        // Centered by default.
         brush
-            .SetStretch(CompositionStretch::Fill)
-            .map_err(win_err("SetStretch"))?;
+            .SetHorizontalAlignmentRatio(0.0)
+            .map_err(win_err("SetHorizontalAlignmentRatio"))?;
+        brush
+            .SetVerticalAlignmentRatio(0.0)
+            .map_err(win_err("SetVerticalAlignmentRatio"))?;
         visual.SetBrush(&brush).map_err(win_err("SetBrush"))?;
         Ok(Self {
             pixels: Vec::new(),

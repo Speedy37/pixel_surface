@@ -27,10 +27,8 @@ fn main() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
         let platform = platform.to_str().expect("a platform name");
-        // Windows.UI.Composition does it.
-        let stretched = cfg!(windows) && platform == "native-transparent";
         let event_loop = winit::event_loop::EventLoop::new().unwrap();
-        script::run(platform, event_loop, stretched);
+        script::run(platform, event_loop, false);
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     panic!("no window test for {platform:?} on this system");
