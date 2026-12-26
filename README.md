@@ -11,6 +11,8 @@ frame.
 ```rust
 use pixel_surface::{Alpha, Rect, Surface};
 
+// An `Rc<winit::window::Window>`, or anything with the `HasWindowHandle` and `HasDisplayHandle` of
+// raw-window-handle 0.6.
 let mut surface = Surface::new(window.clone(), Alpha::Opaque)?;
 surface.resize(width, height)?;
 
@@ -28,8 +30,14 @@ for rect in frame.redraw(damage) { // the damage, and what this buffer missed
 frame.present(damage)?;
 ```
 
-`window` is anything implementing `HasWindowHandle` and `HasDisplayHandle` from
-[raw-window-handle](https://docs.rs/raw-window-handle) 0.6, like an `Rc<winit::window::Window>`.
+### Examples
+
+- [bouncing](examples/bouncing.rs), `cargo run --example bouncing` — a square bouncing in a winit
+  window, redrawing only where it moved.
+- [kms](examples/kms.rs), `cargo run --example kms -- /dev/dri/card0` — the same on the whole screen,
+  from a text console.
+- [bytes](examples/bytes.rs), `cargo run --example bytes` — a gradient drawn as `&mut [u8]`, for the
+  libraries that don't take `u32` pixels.
 
 ## Concepts
 
@@ -48,6 +56,8 @@ frame.present(damage)?;
   `Rgba8`. A pixel is a `u32`: in `Bgra8`, it reads `0xAARRGGBB`.
 - **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): `Frame::rows_mut`
   gives those of a rectangle, and `y * stride + x` is the index of a pixel in `Frame::pixels_mut`.
+- **Bytes.** The pixels can be cast to `&mut [u8]` without a copy, for the libraries that want bytes:
+  see the [bytes example](examples/bytes.rs). The stride is then `stride * 4` bytes.
 - **Buffer id and age.** For renderers that cache state per buffer, and can redraw less: `Frame::id`
   identifies the contents of a buffer, and `Frame::age` how many frames old they are.
 - **Zero-filled when new.** A buffer that holds no frame (`age() == 0`: the first frames, after a
@@ -62,20 +72,20 @@ frame.present(damage)?;
 |---|---|---|---|
 | X11 | MIT-SHM segment passed by fd | the damage, by the server | e2e |
 | - without shared memory | `PutImage` over the socket | the damage, to the socket then by the server | e2e |
-| Wayland | `wl_shm` buffers, `damage_buffer` | nothing | e2e |
-| - `wl_surface` before v4 | the same, all of it damaged | nothing | builds |
+| Wayland | `wl_shm` buffers, `damage_buffer` | zero-copy | e2e |
+| - `wl_surface` before v4 | the same buffers, but `damage` of the whole surface: the compositor is not told what changed | zero-copy | builds |
 | Win32 | DIB section, `BitBlt` | the damage | e2e |
 | Win32 transparent, WinRT | `CompositionDrawingSurface`, `UpdateSubresource` of D3D11 | the damage, to a texture | e2e, blending too |
 | - without GPU | the same, with WARP | the damage, to a texture | builds |
-| macOS | `IOSurface` as the contents of a `CALayer` | nothing | e2e |
-| iOS | as macOS | nothing | e2e, in the simulator |
-| Android | `ASurfaceControl` + `AHardwareBuffer` | nothing | e2e, in an emulator (Android 15) |
+| macOS | `IOSurface` as the contents of a `CALayer` | zero-copy | e2e |
+| iOS | as macOS | zero-copy | e2e, in the simulator |
+| Android | `ASurfaceControl` + `AHardwareBuffer` | zero-copy | e2e, in an emulator (Android 15) |
 | - before Android 10 | `ANativeWindow_lock` | the damage, or more if the system asks | e2e, in an emulator (Android 8.1) |
-| Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | nothing | builds |
-| - without atomic KMS | legacy page flip, or `drmModeDirtyFB` when the driver can't flip | nothing | builds |
+| Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | zero-copy | builds |
+| - without atomic KMS | legacy page flip, or `drmModeDirtyFB` when the driver can't flip | zero-copy | builds |
 | Web | `putImageData`, viewing the wasm memory | the damage, to the canvas | e2e, in Chrome and Firefox |
 | - with threads | `putImageData` of a JavaScript array | the rows of the damage, then the damage | not built |
-| Redox | the mapped pixels of the Orbital window | nothing | builds |
+| Redox | the mapped pixels of the Orbital window | zero-copy | builds |
 | - while the window resizes | a buffer of ours | everything | builds |
 
 The lines that start with a dash are the fallbacks of the platform above, chosen when the surface is
@@ -158,13 +168,6 @@ Without the `-dlopen` features, building needs the development files of the libr
 `pkg-config` (`libwayland-dev`, `libxcb1-dev`, `libx11-dev` and `libx11-xcb-dev` on Debian and
 Ubuntu). With `x11-dlopen`, `libX11` is loaded before `main`, by `tiny-xlib`, whether X11 is used
 or not.
-
-## Examples
-
-- `cargo run --example bouncing` — a square bouncing in a winit window,
-  redrawing only where it moved.
-- `cargo run --example kms -- /dev/dri/card0` — the same on the whole screen, from a
-  text console.
 
 ## License
 
