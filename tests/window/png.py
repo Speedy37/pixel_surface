@@ -5,8 +5,8 @@ import sys
 import zlib
 
 
-def main(path, crop_width, crop_height):
-    data = open(path, "rb").read()
+def crop(data, crop_width, crop_height, centered):
+    """The RGB pixels of the centre, or of the top left, of a PNG file."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG file"
     position, compressed = 8, b""
     while position < len(data):
@@ -21,6 +21,9 @@ def main(path, crop_width, crop_height):
     assert crop_width <= width and crop_height <= height, f"the screen is {width}x{height}"
 
     left_column, top = (width - crop_width) // 2, (height - crop_height) // 2
+    if not centered:
+        left_column = top = 0
+    cropped = bytearray()
 
     size = 3 if color == 2 else 4
     stride = width * size
@@ -49,7 +52,10 @@ def main(path, crop_width, crop_height):
         pixels = row[left_column * size : (left_column + crop_width) * size]
         if size == 4:
             del pixels[3::4]
-        sys.stdout.buffer.write(pixels)
+        cropped += pixels
+    return bytes(cropped)
 
 
-main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))
+if __name__ == "__main__":
+    with open(sys.argv[1], "rb") as file:
+        sys.stdout.buffer.write(crop(file.read(), int(sys.argv[2]), int(sys.argv[3]), True))

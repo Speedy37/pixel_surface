@@ -12,6 +12,8 @@ mod capture;
 mod save;
 #[cfg(target_os = "android")]
 mod script;
+#[cfg(target_os = "android")]
+mod system;
 
 #[cfg(target_os = "android")]
 mod app {
@@ -20,7 +22,7 @@ mod app {
         platform::android::{EventLoopBuilderExtAndroid as _, activity::AndroidApp},
     };
 
-    use crate::{capture::host, script};
+    use crate::{capture::host, system};
 
     #[expect(unsafe_code, reason = "The entry point called by android-activity")]
     #[unsafe(no_mangle)]
@@ -38,7 +40,7 @@ mod app {
             "native-transparent"
         };
         // Before API 29, the buffers of the window itself are used.
-        script::run(platform, event_loop, api_level < 29);
+        system::run(platform, event_loop, api_level < 29);
         host::send("passed", &[]);
     }
 }

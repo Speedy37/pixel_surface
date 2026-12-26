@@ -68,7 +68,7 @@ frame.present(damage)?;
 | iOS | as macOS | | builds |
 | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29), no copy | a copy of the damage to `ANativeWindow_lock` | e2e, both, in an emulator (Android 15 and 8.1) |
 | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | legacy page flip, `drmModeDirtyFB` | builds |
-| Web | `putImageData` of the damage, viewing the wasm memory | a copy with threads | builds |
+| Web | `putImageData` of the damage, viewing the wasm memory | a copy with threads | e2e, in Chrome and Firefox, without threads |
 | Redox | the mapped pixels of the Orbital window | a copy while it resizes | builds |
 
 "Builds" means checked by the compiler and clippy for that target, not run yet: reports are welcome.
@@ -81,6 +81,7 @@ the expected image. Blending with what is behind a transparent window is only co
   `native` or `native-transparent`. On macOS, it only compares the image in the CI, as the profile of
   another screen may change the colors.
 - `scripts/android_window_test.py` runs it on an Android device, or in an emulator.
+- `scripts/web_window_test.py` runs it in Chrome and Firefox, on a canvas and an `OffscreenCanvas`.
 
 ## Platform notes
 

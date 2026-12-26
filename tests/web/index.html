@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pixel_surface test</title>
+<style>
+  body { margin: 0; }
+  canvas { display: block; }
+</style>
+<canvas data-raw-handle="1"></canvas>
+<script type="module">
+  import init, { start, step } from "./web_test.js";
+
+  let messages = [];
+  globalThis.testSend = (kind, text, data) => messages.push({ kind, text, data: data.slice() });
+
+  // Called by the computer, which gets the messages. It serves the pixels of the capture it was
+  // asked for, and keeps the images.
+  globalThis.testStep = async (handle) => {
+    messages = [];
+    try {
+      if (handle) {
+        await init();
+        start(handle);
+        step();
+      } else {
+        const pixels = await (await fetch("pixels", { cache: "no-store" })).arrayBuffer();
+        step(new Uint8Array(pixels));
+      }
+    } catch (error) {
+      messages.push({ kind: "failed", text: String(error) });
+    }
+    for (const { kind, text, data } of messages) {
+      if (kind === "save") await fetch(`save/${text}`, { method: "POST", body: data });
+    }
+    return messages.map(({ kind, text }) => [kind, text]);
+  };
+  globalThis.testReady = true;
+</script>
