@@ -49,12 +49,6 @@
 //! # Ok(()) }
 //! ```
 
-#![allow(unsafe_code, reason = "This crate wraps the native windowing APIs")]
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Every error is a failure of the platform, described by `Error`"
-)]
-
 mod damage;
 mod region;
 #[cfg(all(

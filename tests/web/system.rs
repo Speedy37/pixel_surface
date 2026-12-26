@@ -76,7 +76,6 @@ pub struct System;
 
 impl System {
     /// The browser works between two steps.
-    #[expect(clippy::unused_self, reason = "Used by the other systems")]
     pub fn pump(&mut self) {}
 }
 

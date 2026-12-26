@@ -2,8 +2,6 @@
 //!
 //! `cargo run --example bouncing -- [frames]` exits after `frames` frames when given.
 
-#![expect(clippy::print_stdout, reason = "An example")]
-
 use std::{rc::Rc, time::Instant};
 
 use pixel_surface::{Alpha, Rect, Region, Surface};

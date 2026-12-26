@@ -31,11 +31,6 @@ pub struct System;
 
 impl System {
     /// The event loop runs while the test waits.
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "Used by the other systems"
-    )]
     pub fn pump(&mut self) {}
 }
 

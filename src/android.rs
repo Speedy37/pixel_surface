@@ -6,11 +6,6 @@
 //! The API 29 functions are looked up at runtime, as linking them would prevent loading on older
 //! versions.
 
-#![expect(
-    clippy::disallowed_types,
-    reason = "A single lock, shared with the composer callbacks, not worth a `parking_lot` dependency"
-)]
-
 use core::ffi::{CStr, c_char, c_int, c_void};
 use std::{
     os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd},

@@ -60,7 +60,6 @@ pub use win32::capture;
 
 /// The computer captures the screen, that the window covers.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-#[expect(clippy::unnecessary_wraps, reason = "Not known on other systems")]
 pub fn capture(_: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
     host::send(&format!("capture {width} {height}"), &[]);
     let mut pixels = vec![0; width as usize * height as usize * 3];
@@ -187,7 +186,6 @@ mod linux {
 }
 
 #[cfg(windows)]
-#[expect(unsafe_code, reason = "GDI")]
 mod win32 {
     use std::ptr::null_mut;
 

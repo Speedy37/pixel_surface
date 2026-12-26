@@ -8,7 +8,7 @@ repository = "https://github.com/Speedy37/pixel_surface"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["framebuffer", "software", "render", "window"]
-exclude = ["/.github", "/.gitignore", "/clippy.toml", "/scripts", "/tests"]
+exclude = ["/.github", "/.gitignore", "/scripts", "/tests"]
 
 [features]
 default = ["wayland", "wayland-dlopen", "x11", "x11-dlopen", "kms"]
@@ -117,51 +117,5 @@ path = "tests/window/ios.rs"
 name = "window"
 harness = false
 
-[lints.rust]
-unsafe_code = "deny" # but in the library
-rust_2018_idioms = { level = "warn", priority = -1 }
-trivial_numeric_casts = "warn"
-unused_lifetimes = "warn"
-
-[lints.rustdoc]
-all = { level = "warn", priority = -1 }
-
-# Configured in clippy.toml.
 [lints.clippy]
-all = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-
-# Coordinates and sizes go from one integer type to another everywhere.
-cast_lossless = "allow"
-cast_possible_truncation = "allow"
-cast_possible_wrap = "allow"
-cast_precision_loss = "allow"
-cast_sign_loss = "allow"
-# Matters of taste.
-borrow_as_ptr = "allow"
-ignored_unit_patterns = "allow"
-items_after_statements = "allow"
-missing_panics_doc = "allow"
-must_use_candidate = "allow"
-redundant_closure_for_method_calls = "allow"
-too_many_lines = "allow"
-
-# In no group enabled above.
-allow_attributes = "warn"
-as_ptr_cast_mut = "warn"
-dbg_macro = "warn"
-exit = "warn"
-fn_to_numeric_cast_any = "warn"
-map_err_ignore = "warn"
-mem_forget = "warn"
-needless_pass_by_ref_mut = "warn"
-print_stderr = "warn"
-print_stdout = "warn"
-rc_mutex = "warn"
-todo = "warn"
 undocumented_unsafe_blocks = "warn"
-unimplemented = "warn"
-unnecessary_safety_comment = "warn"
-unnecessary_safety_doc = "warn"
-unused_trait_names = "warn"
-use_self = "warn"

@@ -5,8 +5,6 @@
 //! the next `begin` waits for it. Elsewhere it's not measured: look at the CPU time of the server,
 //! with paced frames.
 
-#![expect(clippy::print_stdout, reason = "Prints its measures")]
-
 use std::{
     rc::Rc,
     thread,
