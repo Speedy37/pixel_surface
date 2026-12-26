@@ -103,6 +103,10 @@ impl ApplicationHandler for App {
         self.window = Some(Rc::new(event_loop.create_window(attributes).unwrap()));
     }
 
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        println!("suspended: the window is gone");
+    }
+
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
@@ -130,6 +134,8 @@ struct Test {
     random: Random,
     /// By how much each channel shown may be wrong.
     tolerance: u8,
+    /// How many were presented.
+    frames: u32,
 }
 
 impl Test {
@@ -149,7 +155,9 @@ impl Test {
         loop {
             self.pump();
             let Some(mut frame) = self.surface.as_mut().unwrap().begin().unwrap() else {
-                assert!(Instant::now() < deadline, "no buffer is ever free");
+                if Instant::now() >= deadline {
+                    self.stalled();
+                }
                 continue;
             };
             let format = frame.format();
@@ -160,8 +168,28 @@ impl Test {
                     }
                 }
             }
+            self.frames += 1;
             return frame.present(damage).unwrap();
         }
+    }
+
+    /// No buffer is ever free: tell if the last frame is shown, as `image` has the next one, and if
+    /// the capture unblocks the system.
+    fn stalled(&mut self) -> ! {
+        #[cfg(target_os = "android")]
+        capture::host::send("stalled", &[]);
+        let Image { width, height, .. } = self.image;
+        if let Some(shown) = capture::capture(&self.window, width, height) {
+            save("stalled", width, height, &shown);
+            save("stalled next", width, height, &self.image.pixels);
+        }
+        thread::sleep(Duration::from_millis(200));
+        self.pump();
+        let freed = self.surface().begin().unwrap().is_some();
+        panic!(
+            "no buffer is ever free after {} frames, free after a capture: {freed}",
+            self.frames
+        );
     }
 
     /// Change a few rectangles of the image.
@@ -384,6 +412,7 @@ pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
         // The GPU that stretches also mixes a trace of the next pixel, even at the same size.
         // Twice, across and down, at the corners.
         tolerance: if stretched { 2 } else { 0 },
+        frames: 0,
     };
 
     test.resize(width, height);

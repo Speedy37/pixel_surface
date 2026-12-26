@@ -217,6 +217,22 @@ def visible_windows(adb):
     return "\n".join(["windows on the screen:", *lines])
 
 
+def stalled(adb, images):
+    """The app waits for a buffer that the system never releases: what does the system say?"""
+    composer = adb.text("shell", "dumpsys", "SurfaceFlinger", check=False)
+    log = adb.text("logcat", "-d", check=False)
+    if images:
+        images.mkdir(parents=True, exist_ok=True)
+        (images / "stalled-SurfaceFlinger.txt").write_text(composer)
+        (images / "stalled-logcat.txt").write_text(log)
+    about = r"pixel_surface|SurfaceFlinger|HWC|[Hh]wcomposer|[Tt]ransaction|[Ff]ence|BufferQueue"
+    layers = [line.strip()[:200] for line in composer.splitlines() if "pixel_surface" in line]
+    lines = [line[:200] for line in log.splitlines() if re.search(about, line)]
+    message = "\n".join([visible_windows(adb), "composer:", *layers[:8], "log:", *lines[-12:]])
+    print(message, flush=True)
+    report(message)
+
+
 def report(error):
     """Show an error on the page of the CI run, as its log needs an account."""
     if "GITHUB_ACTIONS" in os.environ:
@@ -236,6 +252,8 @@ def serve(adb, stream, reader, options, images):
                 if images:
                     images.mkdir(parents=True, exist_ok=True)
                     (images / Path(name).name).write_bytes(data)
+            case ["stalled"]:
+                stalled(adb, images)
             case ["passed"]:
                 return True
             case _:
