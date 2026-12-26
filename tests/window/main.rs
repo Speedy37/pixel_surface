@@ -2,7 +2,7 @@
 //!
 //! Only runs when `PIXEL_SURFACE_WINDOW_TEST` tells on what, as it needs a display: `x11`, `wayland`
 //! (Weston with its kiosk shell and `--debug`, for the screenshots), or on other platforms `native`
-//! and, for a transparent window, `native-transparent`. The image is not compared on macOS.
+//! and, for a transparent window, `native-transparent`. On macOS, the image is only compared in CI.
 //! `scripts/window-tests.sh` starts the servers.
 //!
 //! `scripts/android_window_test.py` runs the same script on Android, from `android.rs`.

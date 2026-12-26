@@ -90,7 +90,7 @@ jobs:
             cargo test --lib --no-default-features --features "$features"
           done
 
-  # Draws in real windows too, but nothing looks at what macOS shows.
+  # Draws in real windows too.
   native:
     strategy:
       fail-fast: false

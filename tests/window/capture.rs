@@ -4,28 +4,53 @@ use winit::window::Window;
 
 use crate::script::Color;
 
-/// `None` where it can't be known.
+/// `None` where it can't be known: elsewhere than in CI, the profile of the screen may change the
+/// colors, and the system may refuse to capture it.
 #[cfg(target_os = "macos")]
-pub fn capture(_: &Window, _: u32, _: u32) -> Option<Vec<Color>> {
-    None
+pub fn capture(window: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
+    std::env::var_os("GITHUB_ACTIONS")?;
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("screenshot-{}.png", std::process::id()));
+    screenshot(window, width, height, &path);
+    let pixels = png(&path, width, height);
+    std::fs::remove_file(&path).unwrap();
+    Some(pixels)
 }
 
-/// Save the part of the screen where the window is. Its colors are those of the screen profile, so
-/// it's not to compare. The system may refuse.
+/// Save the part of the screen where the surface is, at the top left of the window.
 #[cfg(target_os = "macos")]
-pub fn screenshot(window: &Window, path: &std::path::Path) {
+pub fn screenshot(window: &Window, width: u32, height: u32, path: &std::path::Path) {
     let scale = window.scale_factor();
     let position = window.inner_position().unwrap().to_logical::<i32>(scale);
-    let size = window.inner_size().to_logical::<i32>(scale);
+    let size = winit::dpi::PhysicalSize::new(width, height).to_logical::<f64>(scale);
     let status = std::process::Command::new("screencapture")
         .arg("-x")
         .arg(format!(
             "-R{},{},{},{}",
-            position.x, position.y, size.width, size.height
+            position.x,
+            position.y,
+            size.width.ceil(),
+            size.height.ceil()
         ))
         .arg(path)
-        .status();
-    println!("screencapture: {status:?}");
+        .status()
+        .expect("needs screencapture");
+    assert!(status.success(), "screencapture: {status}");
+}
+
+/// The pixels of the centre of a PNG file.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn png(path: &std::path::Path, width: u32, height: u32) -> Vec<Color> {
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/window/png.py"))
+        .arg(path)
+        .args([width.to_string(), height.to_string()])
+        .output()
+        .expect("needs python3");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "png.py: {error}");
+    output.stdout.as_chunks::<3>().0.to_vec()
 }
 
 #[cfg(target_os = "linux")]
@@ -86,7 +111,7 @@ mod linux {
     use pixel_surface::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
     use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 
-    use super::{Color, Window};
+    use super::{Color, Window, png};
 
     pub fn capture(window: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
         let pixels = match window.window_handle().unwrap().as_raw() {
@@ -130,17 +155,9 @@ mod linux {
             .expect("needs weston-screenshooter");
         assert!(status.success(), "weston-screenshooter: {status}");
         let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
-        let output = Command::new("python3")
-            .arg("-I")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/window/png.py"))
-            .arg(file.path())
-            .args([width.to_string(), height.to_string()])
-            .output()
-            .expect("needs python3");
+        let pixels = png(&file.path(), width, height);
         std::fs::remove_dir_all(&dir).unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "png.py: {error}");
-        output.stdout.as_chunks::<3>().0.to_vec()
+        pixels
     }
 }
 

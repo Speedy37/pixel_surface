@@ -99,7 +99,14 @@ impl ApplicationHandler for App {
             on_screen(attributes, self.transparent)
         };
         #[cfg(target_os = "macos")]
-        let attributes = attributes.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        let attributes = {
+            use winit::platform::macos::WindowAttributesExtMacOS as _;
+
+            // The shadow comes with a lighter rim, over the outer pixels of the window.
+            attributes
+                .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+                .with_has_shadow(false)
+        };
         self.window = Some(Rc::new(event_loop.create_window(attributes).unwrap()));
     }
 
@@ -235,7 +242,7 @@ impl Test {
         }
         #[cfg(target_os = "macos")]
         if let Some(path) = crate::save::path(step, "png") {
-            capture::screenshot(&self.window, &path);
+            capture::screenshot(&self.window, width, height, &path);
         }
         println!("{step}: done, image not compared");
     }
