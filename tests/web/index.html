@@ -18,7 +18,7 @@
     messages = [];
     try {
       if (handle) {
-        await init();
+        await init({ module_or_path: "web_test_bg.wasm" });
         start(handle);
         step();
       } else {
