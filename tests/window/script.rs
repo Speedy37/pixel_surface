@@ -23,7 +23,7 @@ use winit::{
     window::{WindowAttributes, WindowLevel},
 };
 
-use crate::capture;
+use crate::{capture, save::save};
 
 pub type Color = [u8; 3];
 
@@ -89,6 +89,8 @@ impl ApplicationHandler for App {
             .with_inner_size(PhysicalSize::new(400, 300));
         #[cfg(windows)]
         let attributes = on_screen(attributes, self.transparent);
+        #[cfg(target_os = "macos")]
+        let attributes = attributes.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
         self.window = Some(Rc::new(event_loop.create_window(attributes).unwrap()));
     }
 
@@ -169,41 +171,66 @@ impl Test {
     }
 
     fn check(&mut self, step: &str) {
-        let compared = self.compare(step);
-        println!(
-            "{step}: {}",
-            if compared {
-                "ok"
-            } else {
-                "done, image not compared"
-            }
+        let Image { width, height, .. } = self.image;
+        if let Some(shown) = self.compare(step) {
+            save(step, width, height, &shown);
+            println!("{step}: ok");
+        } else {
+            self.check_by_eye(step);
+        }
+    }
+
+    /// Save what is needed to compare the images later.
+    fn check_by_eye(&mut self, step: &str) {
+        let Image { width, height, .. } = self.image;
+        save(
+            &format!("{step} expected"),
+            width,
+            height,
+            &self.image.pixels,
         );
+        // The time to show the last frame.
+        for _ in 0..10 {
+            self.pump();
+            thread::sleep(Duration::from_millis(30));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(path) = crate::save::path(step, "png") {
+            capture::screenshot(&self.window, &path);
+        }
+        println!("{step}: done, image not compared");
     }
 
     /// The server shows the image, soon: it may still have requests to process.
-    /// `false` when what it shows can't be known.
-    fn compare(&mut self, step: &str) -> bool {
+    /// Returns what it shows, `None` when that can't be known.
+    fn compare(&mut self, step: &str) -> Option<Vec<Color>> {
         let Image { width, height, .. } = self.image;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             self.pump();
-            let Some(shown) = capture::capture(&self.window, width, height) else {
-                return false;
-            };
+            let shown = capture::capture(&self.window, width, height)?;
             assert_eq!(shown.len(), self.image.pixels.len(), "size of the capture");
             let mut wrong = (0..)
                 .zip(shown.iter().zip(&self.image.pixels))
                 .filter(|(_, (shown, expected))| shown != expected);
-            let Some((i, (shown, expected))) = wrong.next() else {
-                return true;
+            let Some((i, (first, expected))) = wrong.next() else {
+                return Some(shown);
             };
-            assert!(
-                Instant::now() < deadline,
-                "{step}: {} wrong pixels, the first at {},{}: {shown:?} instead of {expected:?}",
-                1 + wrong.count(),
-                i % width,
-                i / width,
-            );
+            if Instant::now() >= deadline {
+                save(&format!("{step} wrong"), width, height, &shown);
+                save(
+                    &format!("{step} expected"),
+                    width,
+                    height,
+                    &self.image.pixels,
+                );
+                panic!(
+                    "{step}: {} wrong pixels, the first at {},{}: {first:?} instead of {expected:?}",
+                    1 + wrong.count(),
+                    i % width,
+                    i / width,
+                );
+            }
             thread::sleep(Duration::from_millis(50));
         }
     }
@@ -295,7 +322,7 @@ pub fn run(platform: &str) {
         }
     }
     if stretched {
-        println!("smaller surface: done, image not compared");
+        test.check_by_eye("smaller surface");
     } else {
         test.check("smaller surface");
     }

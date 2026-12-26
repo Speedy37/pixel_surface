@@ -52,6 +52,8 @@ jobs:
   linux:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    env:
+      PIXEL_SURFACE_TEST_IMAGES: target/window-images
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -71,6 +73,14 @@ jobs:
       - run: scripts/window-tests.sh x11
       - run: scripts/window-tests.sh x11-wire
       - run: scripts/window-tests.sh wayland
+      - name: Keep the images of the windows
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-images-linux
+          path: target/window-images
+          if-no-files-found: warn
+          retention-days: 14
       - name: Reduced feature sets
         run: |
           for features in "" kms x11 x11-dlopen wayland wayland-dlopen; do
@@ -99,6 +109,16 @@ jobs:
       - run: cargo test
         env:
           PIXEL_SURFACE_WINDOW_TEST: native
+          PIXEL_SURFACE_TEST_IMAGES: target/window-images/opaque
       - run: cargo test --test window
         env:
           PIXEL_SURFACE_WINDOW_TEST: native-transparent
+          PIXEL_SURFACE_TEST_IMAGES: target/window-images/transparent
+      - name: Keep the images of the windows
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-images-${{ matrix.os }}
+          path: target/window-images
+          if-no-files-found: warn
+          retention-days: 14

@@ -2,6 +2,7 @@
 # Runs tests/window on a display server of its own, without showing anything:
 #   scripts/window-tests.sh [x11] [x11-wire] [wayland]
 # x11-wire is X11 without shared memory. Needs xvfb and weston; all of them run by default.
+# PIXEL_SURFACE_TEST_IMAGES is a folder where to save the images, in one folder for each.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -56,10 +57,12 @@ fail() {
     exit 1
 }
 
+images=${PIXEL_SURFACE_TEST_IMAGES:-}
 cargo test --no-run --test window
 [ $# -gt 0 ] || set -- x11 x11-wire wayland
 for name in "$@"; do
     echo "== $name"
+    [ -z "$images" ] || export PIXEL_SURFACE_TEST_IMAGES="$images/$name"
     case $name in
         x11) x11 ;;
         x11-wire) x11 -extension MIT-SHM ;;

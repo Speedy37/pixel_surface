@@ -10,6 +10,24 @@ pub fn capture(_: &Window, _: u32, _: u32) -> Option<Vec<Color>> {
     None
 }
 
+/// Save the part of the screen where the window is. Its colors are those of the screen profile, so
+/// it's not to compare. The system may refuse.
+#[cfg(target_os = "macos")]
+pub fn screenshot(window: &Window, path: &std::path::Path) {
+    let scale = window.scale_factor();
+    let position = window.inner_position().unwrap().to_logical::<i32>(scale);
+    let size = window.inner_size().to_logical::<i32>(scale);
+    let status = std::process::Command::new("screencapture")
+        .arg("-x")
+        .arg(format!(
+            "-R{},{},{},{}",
+            position.x, position.y, size.width, size.height
+        ))
+        .arg(path)
+        .status();
+    println!("screencapture: {status:?}");
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::capture;
 #[cfg(windows)]

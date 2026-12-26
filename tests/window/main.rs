@@ -4,11 +4,16 @@
 //! (Weston with its kiosk shell and `--debug`, for the screenshots), or on other platforms `native`
 //! and, for a transparent window, `native-transparent`. The image is not compared on macOS.
 //! `scripts/window-tests.sh` starts the servers.
+//!
+//! `PIXEL_SURFACE_TEST_IMAGES` is a folder where to save what was shown at each step, and what was
+//! expected when it differs or can't be compared.
 
 #![expect(clippy::print_stdout, reason = "A test without harness")]
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod capture;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod save;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod script;
 
