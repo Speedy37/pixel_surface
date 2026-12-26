@@ -122,24 +122,25 @@ the expected image. Blending with what is behind a transparent window is only co
 
 ## Compared to softbuffer, pixels and minifb
 
-As of softbuffer 0.4.8, pixels 0.17.2 and minifb 0.29.0.
+As of December 2026: softbuffer 0.4.8, pixels 0.17.2 and minifb 0.29.1. The next softbuffer, not
+released yet, has native pixel formats, padded rows and transparent windows on some platforms.
 
 | | pixel_surface | [softbuffer](https://crates.io/crates/softbuffer) | [pixels](https://crates.io/crates/pixels) | [minifb](https://crates.io/crates/minifb) |
 |---|---|---|---|---|
 | Window and events | yours (raw-window-handle) | yours (raw-window-handle) | yours (raw-window-handle) | its own window, input and loop |
-| Needs a GPU | no | no | yes, wgpu (or a software Vulkan/GL driver) | no, but Metal on macOS |
+| Needs a GPU | no | no | yes, wgpu (or a software Vulkan/GL driver) | no, but Metal on macOS, and OpenGL ES on Wayland when it can |
 | Pixel format | the native one: BGRA, RGBA on Android and the web | `0RGB` everywhere, converted on Android and the web | RGBA, uploaded to a texture | `0RGB` |
 | You write in | the native buffer | its buffer, the native one on most platforms | its `Vec`, uploaded each frame | your slice, copied each frame |
 | Rows | padded as the platform wants (`stride`) | not padded: copied where the platform pads | not padded | not padded |
-| Damage | several rectangles given at present, sent to the compositor | given at present, sent to the compositor | none: the whole frame is uploaded | none |
-| Buffer reuse | id, age and redraw region everywhere | age, 0 on macOS and Android | n/a | n/a |
+| Damage | several rectangles given at present, sent to the compositor | given at present, sent to the compositor, but ignored on macOS, iOS, Android and Redox | none: the whole frame is uploaded | none |
+| Buffer reuse | id, age and redraw region everywhere | age, 0 on macOS, iOS and Android | n/a | n/a |
 | Zero-copy on macOS / iOS | yes, `IOSurface` | no, a `CGImage` per frame | n/a (GPU) | n/a (Metal) |
 | Zero-copy on Android | yes, `AHardwareBuffer` (API 29) | no, converted to RGBA | n/a (GPU) | not supported |
 | Transparent windows | where the platform allows | no, alpha ignored | yes, through wgpu | some platforms |
 | Frame pacing | KMS (page flips) | no | wgpu present modes | a rate limit you set |
 | Scaling | no: buffers are the window size | no | yes, pixel-perfect, with shaders | yes, `Scale` and `ScaleMode` |
 | Screens without display server | KMS | KMS | no | no |
-| Platforms | Win32, WinRT, macOS, iOS, Android, Wayland, X11, KMS, web, Redox | same, without WinRT | wgpu's: desktop, mobile, web | Windows, macOS, Wayland, X11, web, Redox |
+| Platforms | Win32, WinRT, macOS, iOS, Android, Wayland, X11, KMS, web, Redox | same but WinRT, and says tvOS, watchOS and visionOS, which its CI doesn't build | wgpu's: desktop, mobile, web | Windows, macOS, Wayland, X11, web, Redox |
 
 In short:
 
