@@ -128,6 +128,8 @@ struct Test {
     surface: Option<Surface<Rc<Window>>>,
     image: Image,
     random: Random,
+    /// By how much each channel shown may be wrong.
+    tolerance: u8,
 }
 
 impl Test {
@@ -221,7 +223,10 @@ impl Test {
             assert_eq!(shown.len(), self.image.pixels.len(), "size of the capture");
             let wrong: Vec<u32> = (0..)
                 .zip(shown.iter().zip(&self.image.pixels))
-                .filter(|(_, (shown, expected))| shown != expected)
+                .filter(|(_, (shown, expected))| {
+                    let mut channels = shown.iter().zip(*expected);
+                    channels.any(|(shown, expected)| shown.abs_diff(*expected) > self.tolerance)
+                })
                 .map(|(i, _)| i)
                 .collect();
             let Some(&first) = wrong.first() else {
@@ -376,6 +381,8 @@ pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
         surface: Some(surface),
         image: Image::new(0, 0, [0; 3]),
         random: Random(1),
+        // The GPU that stretches also mixes a trace of the next pixel, even at the same size.
+        tolerance: u8::from(stretched),
     };
 
     test.resize(width, height);
