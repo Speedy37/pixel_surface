@@ -9,6 +9,7 @@ use std::{
 };
 
 use raw_window_handle::{WaylandDisplayHandle, WaylandWindowHandle};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy as _, QueueHandle,
     backend::{Backend as WlBackend, ObjectId, WaylandError},
@@ -47,6 +48,28 @@ pub(crate) struct WaylandBackend {
     size: (u32, u32),
     // Dropped last, the proxies above borrowing it.
     conn: Connection,
+}
+
+/// Read the events already in the socket, if any, without blocking.
+fn read_available(conn: &Connection) {
+    let Some(guard) = conn.prepare_read() else {
+        return;
+    };
+    // `read` waits for the other threads that prepared a read, and an idle one only reads when
+    // events arrive: without any, the read is canceled by dropping the guard.
+    let mut fds = [PollFd::from_borrowed_fd(
+        guard.connection_fd(),
+        PollFlags::IN,
+    )];
+    let now = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let readable = rustix::event::poll(&mut fds, Some(&now)).is_ok_and(|ready| ready > 0);
+    if readable {
+        // `WouldBlock` when another thread read them first.
+        let _ = guard.read();
+    }
 }
 
 impl WaylandBackend {
@@ -101,10 +124,7 @@ impl WaylandBackend {
     /// Handle the releases already sent by the compositor, without blocking.
     fn poll_releases(&mut self) -> Result<()> {
         self.flush()?;
-        if let Some(guard) = self.conn.prepare_read() {
-            // `WouldBlock` when nothing arrived.
-            let _ = guard.read();
-        }
+        read_available(&self.conn);
         self.queue
             .dispatch_pending(&mut State)
             .map_err(|e| Error::platform("wl_display_dispatch", e))?;
@@ -249,5 +269,37 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for State {
         if matches!(event, wl_buffer::Event::Release) {
             busy.store(false, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{os::unix::net::UnixStream, sync::mpsc, thread, time::Duration};
+
+    use super::*;
+
+    /// Another reader of the display, like the clipboard thread of egui, waits for events.
+    #[test]
+    fn reading_does_not_wait_for_an_idle_reader() {
+        let (client, _server) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).expect("needs libwayland-client");
+        let idle_reader = conn.prepare_read().expect("no event is pending");
+
+        let (done, returned) = mpsc::channel();
+        let reader = thread::Builder::new()
+            .name("reader".to_owned())
+            .spawn({
+                let conn = conn.clone();
+                move || {
+                    read_available(&conn);
+                    let _ = done.send(());
+                }
+            })
+            .unwrap();
+        let result = returned.recv_timeout(Duration::from_secs(2));
+        // Lets a blocked reader go, for the test to fail instead of hanging.
+        drop(idle_reader);
+        reader.join().unwrap();
+        assert!(result.is_ok(), "blocked by the other reader");
     }
 }
