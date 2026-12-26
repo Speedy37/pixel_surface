@@ -28,7 +28,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 rustix = { version = "1", features = ["event", "fs", "mm", "shm"] }
 wayland-client = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
-x11rb = { version = "0.13", features = ["allow-unsafe-code", "shm"], optional = true }
+x11rb = { version = "0.14", features = ["allow-unsafe-code", "shm"], optional = true }
 tiny-xlib = { version = "0.2", default-features = false, optional = true }
 as-raw-xcb-connection = { version = "1", optional = true }
 
@@ -92,7 +92,7 @@ bytemuck = "1"
 winit = "0.30"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = "0.13"
+x11rb = "0.14"
 
 [target.'cfg(target_os = "android")'.dev-dependencies]
 winit = { version = "0.30", features = ["android-native-activity"] }
