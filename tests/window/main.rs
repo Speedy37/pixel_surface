@@ -6,7 +6,8 @@
 //! `scripts/window-tests.sh` starts the servers.
 //!
 //! `scripts/android_window_test.py` runs the same script on Android, from `android.rs`,
-//! and `scripts/web_window_test.py` in browsers, from `tests/web`.
+//! `scripts/ios_window_test.py` in the iOS simulator, from `ios.rs`, and `scripts/web_window_test.py`
+//! in browsers, from `tests/web`.
 //!
 //! `PIXEL_SURFACE_TEST_IMAGES` is a folder where to save what was shown at each step, and what was
 //! expected when it differs or can't be compared.

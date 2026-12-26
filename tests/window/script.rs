@@ -141,7 +141,15 @@ impl Test {
         let Image { width, height, .. } = self.image;
         if let Some(shown) = self.compare(step).await {
             save(step, width, height, &shown);
-            println!("{step}: ok");
+            let channels = shown
+                .iter()
+                .flatten()
+                .zip(self.image.pixels.iter().flatten());
+            let worst = channels.map(|(a, b)| a.abs_diff(*b)).max();
+            match worst {
+                None | Some(0) => println!("{step}: ok"),
+                Some(worst) => println!("{step}: ok, colors off by at most {worst}"),
+            }
         } else {
             self.check_by_eye(step).await;
         }
@@ -198,8 +206,13 @@ impl Test {
                 );
                 let left = wrong.iter().map(|i| i % width).min().unwrap();
                 let right = wrong.iter().map(|i| i % width).max().unwrap();
+                let worst = wrong.iter().flat_map(|&i| {
+                    let expected = self.image.pixels[i as usize];
+                    std::iter::zip(shown[i as usize], expected).map(|(a, b)| a.abs_diff(b))
+                });
+                let worst = worst.max().unwrap();
                 panic!(
-                    "{step}: {} wrong pixels, x {left} to {right}, y {} to {}, the first at {},{}: \
+                    "{step}: {} wrong pixels, off by at most {worst}, x {left} to {right}, y {} to {}, the first at {},{}: \
                      {:?} instead of {:?}",
                     wrong.len(),
                     first / width,
@@ -299,7 +312,12 @@ pub async fn run(system: System, window: Window, alpha: Alpha, stretched: bool) 
         random: Random(1),
         // The GPU that stretches also mixes a trace of the next pixel, even at the same size.
         // At most 1/256 of it, across then down, and the rounding.
-        tolerance: if stretched { 3 } else { 0 },
+        // The screen of an iPhone has more colors: the capture is converted back.
+        tolerance: if stretched || cfg!(target_os = "ios") {
+            3
+        } else {
+            0
+        },
         frames: 0,
     };
 

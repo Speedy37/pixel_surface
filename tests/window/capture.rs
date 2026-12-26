@@ -59,7 +59,7 @@ pub use linux::capture;
 pub use win32::capture;
 
 /// The computer captures the screen, that the window covers.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[expect(clippy::unnecessary_wraps, reason = "Not known on other systems")]
 pub fn capture(_: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
     host::send(&format!("capture {width} {height}"), &[]);
@@ -68,22 +68,30 @@ pub fn capture(_: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
     Some(pixels.as_chunks::<3>().0.to_vec())
 }
 
-/// The computer that runs the test, connected by `adb forward`.
-#[cfg(target_os = "android")]
+/// The computer that runs the test, connected by `adb forward`, or the same one for the simulator
+/// of iOS.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub mod host {
     use std::{
         io::{Read as _, Write as _},
-        os::{
-            android::net::SocketAddrExt as _,
-            unix::net::{SocketAddr, UnixListener, UnixStream},
-        },
         sync::OnceLock,
     };
 
-    static HOST: OnceLock<UnixStream> = OnceLock::new();
+    #[cfg(target_os = "ios")]
+    use std::net::TcpStream as Stream;
+    #[cfg(target_os = "android")]
+    use std::os::unix::net::UnixStream as Stream;
+
+    static HOST: OnceLock<Stream> = OnceLock::new();
 
     /// Wait for the computer, which sends the API level, and 1 for a transparent window.
+    #[cfg(target_os = "android")]
     pub fn connect() -> [u8; 2] {
+        use std::os::{
+            android::net::SocketAddrExt as _,
+            unix::net::{SocketAddr, UnixListener},
+        };
+
         let address = SocketAddr::from_abstract_name("pixel_surface_test").unwrap();
         let (stream, _) = UnixListener::bind_addr(&address).unwrap().accept().unwrap();
         HOST.set(stream).unwrap();
@@ -91,6 +99,23 @@ pub mod host {
         let mut options = [0; 2];
         receive(&mut options);
         options
+    }
+
+    /// Connect to the script that started the app, and tell whether the window is transparent.
+    #[cfg(target_os = "ios")]
+    pub fn connect() -> bool {
+        let option = |name| std::env::var(name).expect("started by scripts/ios_window_test.py");
+        let port = option("PIXEL_SURFACE_TEST_PORT").parse::<u16>().unwrap();
+        HOST.set(Stream::connect(("127.0.0.1", port)).unwrap())
+            .unwrap();
+        option("PIXEL_SURFACE_TEST_TRANSPARENT") == "1"
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn log(text: &str) {
+        for line in text.lines() {
+            send(&format!("log {line}"), &[]);
+        }
     }
 
     pub fn send(line: &str, data: &[u8]) {

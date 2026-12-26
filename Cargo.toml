@@ -102,6 +102,11 @@ name = "android_window_test"
 path = "tests/window/android.rs"
 crate-type = ["cdylib"]
 
+# The same as an iOS app, which does nothing elsewhere.
+[[example]]
+name = "ios_window_test"
+path = "tests/window/ios.rs"
+
 [[test]]
 name = "window"
 harness = false
