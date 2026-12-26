@@ -6,7 +6,7 @@
 
 use std::{num::NonZeroU32, rc::Rc, time::Instant};
 
-use pixel_surface::{Alpha, Format, Rect, Surface};
+use pixel_surface::{Alpha, Format, Rect, Region, Surface};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
@@ -73,12 +73,14 @@ impl ApplicationHandler for App {
                     *y = y.clamp(0.0, (height - SQUARE as f32).max(0.0));
                 }
                 let square = Rect::new(*x as u32, *y as u32, SQUARE, SQUARE);
-                let damage = self.previous.map(|previous| previous.union(square));
+                let damage = self
+                    .previous
+                    .map_or(Region::ALL, |previous| Region::from([previous, square]));
                 self.previous = Some(square);
 
-                let mut frame = surface.begin(damage).unwrap();
+                let mut frame = surface.begin().unwrap();
                 let format = frame.format();
-                let redraw = frame.redraw();
+                let redraw = frame.redraw(damage);
                 let stride = frame.stride();
                 if self.frames < 5 {
                     println!(
@@ -91,9 +93,12 @@ impl ApplicationHandler for App {
                 let frame_width = frame.width();
                 let frame_height = frame.height();
                 let pixels = frame.pixels_mut();
-                for py in redraw.y..redraw.bottom() {
+                for (rect, py) in redraw
+                    .into_iter()
+                    .flat_map(|rect| (rect.y..rect.bottom()).map(move |py| (rect, py)))
+                {
                     let row = &mut pixels[(py * stride) as usize..];
-                    for px in redraw.x..redraw.right() {
+                    for px in rect.x..rect.right() {
                         let inside = square.intersect(Rect::new(px, py, 1, 1)) != Rect::default();
                         row[px as usize] = if inside {
                             pixel(format, 255, 255, 255)
@@ -107,7 +112,7 @@ impl ApplicationHandler for App {
                         };
                     }
                 }
-                frame.present().unwrap();
+                frame.present(damage).unwrap();
 
                 self.frames += 1;
                 if self.max_frames.is_some_and(|max| self.frames >= max) {

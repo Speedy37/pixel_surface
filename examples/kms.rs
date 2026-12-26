@@ -10,7 +10,7 @@
 use std::{fs::OpenOptions, os::fd::OwnedFd, time::Instant};
 
 #[cfg(target_os = "linux")]
-use pixel_surface::{Rect, Surface};
+use pixel_surface::{Rect, Region, Surface};
 
 #[cfg(target_os = "linux")]
 const SQUARE: u32 = 128;
@@ -51,11 +51,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             y = y.clamp(0, i64::from(height.saturating_sub(SQUARE)));
         }
         let square = Rect::new(x as u32, y as u32, SQUARE, SQUARE);
-        let damage = previous.map(|previous| previous.union(square));
+        let damage = previous.map_or(Region::ALL, |previous| Region::from([previous, square]));
         previous = Some(square);
 
-        let mut frame_buffer = surface.begin(damage)?;
-        let redraw = frame_buffer.redraw();
+        let mut frame_buffer = surface.begin()?;
+        let redraw = frame_buffer.redraw(damage);
         let stride = frame_buffer.stride();
         if frame < 4 {
             println!(
@@ -65,9 +65,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let pixels = frame_buffer.pixels_mut();
-        for py in redraw.y..redraw.bottom() {
+        for (rect, py) in redraw
+            .into_iter()
+            .flat_map(|rect| (rect.y..rect.bottom()).map(move |py| (rect, py)))
+        {
             let row = &mut pixels[(py * stride) as usize..];
-            for px in redraw.x..redraw.right() {
+            for px in rect.x..rect.right() {
                 let inside = square.intersect(Rect::new(px, py, 1, 1)) != Rect::default();
                 // `Format::Bgra8`: `0xAARRGGBB`.
                 row[px as usize] = if inside {
@@ -78,7 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         // Waits for the previous flip: paced at the refresh rate.
-        frame_buffer.present()?;
+        frame_buffer.present(damage)?;
     }
     let elapsed = start.elapsed();
     println!(

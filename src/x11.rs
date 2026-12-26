@@ -18,7 +18,9 @@ use x11rb::{
     xcb_ffi::XCBConnection,
 };
 
-use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result, shm::SharedMemory};
+use crate::{
+    Acquired, Alpha, Backend, Contents, Error, Format, Rect, Region, Result, shm::SharedMemory,
+};
 
 struct Segment {
     id: shm::Seg,
@@ -265,7 +267,7 @@ impl Backend for X11Backend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         self.wait();
         if matches!(self.pixels, Pixels::Shm(None)) {
             // A new memfd reads as zeros, as the fallback vector.
@@ -295,7 +297,7 @@ impl Backend for X11Backend {
         })
     }
 
-    fn present(&mut self, _index: u8, damage: Rect) -> Result<()> {
+    fn present(&mut self, _index: u8, damage: Region) -> Result<()> {
         if damage.is_empty() {
             return Ok(());
         }
@@ -303,26 +305,28 @@ impl Backend for X11Backend {
             Pixels::Shm(segment) => {
                 let segment = segment.as_ref().expect("acquired before present");
                 let (width, height) = self.size;
-                self.conn
-                    .shm_put_image(
-                        self.window,
-                        self.gc,
-                        width as u16,
-                        height as u16,
-                        damage.x as u16,
-                        damage.y as u16,
-                        damage.width as u16,
-                        damage.height as u16,
-                        damage.x as i16,
-                        damage.y as i16,
-                        self.depth,
-                        xproto::ImageFormat::Z_PIXMAP.into(),
-                        false,
-                        segment.id,
-                        0,
-                    )
-                    .map_err(conn_err("shm::PutImage"))?
-                    .ignore_error();
+                for rect in damage {
+                    self.conn
+                        .shm_put_image(
+                            self.window,
+                            self.gc,
+                            width as u16,
+                            height as u16,
+                            rect.x as u16,
+                            rect.y as u16,
+                            rect.width as u16,
+                            rect.height as u16,
+                            rect.x as i16,
+                            rect.y as i16,
+                            self.depth,
+                            xproto::ImageFormat::Z_PIXMAP.into(),
+                            false,
+                            segment.id,
+                            0,
+                        )
+                        .map_err(conn_err("shm::PutImage"))?
+                        .ignore_error();
+                }
                 // Not dropped, which would discard the reply that `wait` reads.
                 let cookie = ManuallyDrop::new(
                     self.conn
@@ -331,7 +335,11 @@ impl Backend for X11Backend {
                 );
                 self.pending = Some(cookie.sequence_number());
             }
-            Pixels::Wire(_) => self.put_wire(damage)?,
+            Pixels::Wire(_) => {
+                for rect in damage {
+                    self.put_wire(rect)?;
+                }
+            }
         }
         self.conn.flush().map_err(conn_err("xcb_flush"))
     }

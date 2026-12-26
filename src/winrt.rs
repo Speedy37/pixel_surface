@@ -31,7 +31,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Region, Result};
 
 fn win_err(call: &'static str) -> impl FnOnce(windows::core::Error) -> Error {
     move |e| Error::platform(call, e)
@@ -191,6 +191,44 @@ impl CompositionBackend {
             _dispatcher: dispatcher,
         })
     }
+
+    /// Copy a rectangle of the pixels to the surface.
+    fn upload(&self, rect: Rect) -> Result<()> {
+        let update = RECT {
+            left: rect.x as i32,
+            top: rect.y as i32,
+            right: rect.right() as i32,
+            bottom: rect.bottom() as i32,
+        };
+        let mut offset = POINT::default();
+        // SAFETY: `update` is inside the surface, `offset` receives where it lands in the texture.
+        let texture: ID3D11Texture2D =
+            unsafe { self.interop.BeginDraw(Some(&update), &mut offset) }
+                .map_err(win_err("ICompositionDrawingSurfaceInterop::BeginDraw"))?;
+        let dst = D3D11_BOX {
+            left: offset.x as u32,
+            top: offset.y as u32,
+            front: 0,
+            right: offset.x as u32 + rect.width,
+            bottom: offset.y as u32 + rect.height,
+            back: 1,
+        };
+        let src = &self.pixels[(rect.y * self.width + rect.x) as usize..];
+        // SAFETY: `src` holds `rect.height` rows of `self.width` pixels from the corner.
+        unsafe {
+            self.context.UpdateSubresource(
+                &texture,
+                0,
+                Some(&dst),
+                src.as_ptr().cast(),
+                self.width * 4,
+                0,
+            );
+            self.interop.EndDraw()
+        }
+        .map_err(win_err("ICompositionDrawingSurfaceInterop::EndDraw"))?;
+        Ok(())
+    }
 }
 
 impl Backend for CompositionBackend {
@@ -213,7 +251,7 @@ impl Backend for CompositionBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         Ok(Acquired {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
@@ -226,43 +264,10 @@ impl Backend for CompositionBackend {
         })
     }
 
-    fn present(&mut self, _index: u8, damage: Rect) -> Result<()> {
-        if damage.is_empty() {
-            return Ok(());
+    fn present(&mut self, _index: u8, damage: Region) -> Result<()> {
+        for rect in damage {
+            self.upload(rect)?;
         }
-        let update = RECT {
-            left: damage.x as i32,
-            top: damage.y as i32,
-            right: damage.right() as i32,
-            bottom: damage.bottom() as i32,
-        };
-        let mut offset = POINT::default();
-        // SAFETY: `update` is inside the surface, `offset` receives where it lands in the texture.
-        let texture: ID3D11Texture2D =
-            unsafe { self.interop.BeginDraw(Some(&update), &mut offset) }
-                .map_err(win_err("ICompositionDrawingSurfaceInterop::BeginDraw"))?;
-        let dst = D3D11_BOX {
-            left: offset.x as u32,
-            top: offset.y as u32,
-            front: 0,
-            right: offset.x as u32 + damage.width,
-            bottom: offset.y as u32 + damage.height,
-            back: 1,
-        };
-        let src = &self.pixels[(damage.y * self.width + damage.x) as usize..];
-        // SAFETY: `src` holds `damage.height` rows of `self.width` pixels from the damage corner.
-        unsafe {
-            self.context.UpdateSubresource(
-                &texture,
-                0,
-                Some(&dst),
-                src.as_ptr().cast(),
-                self.width * 4,
-                0,
-            );
-            self.interop.EndDraw()
-        }
-        .map_err(win_err("ICompositionDrawingSurfaceInterop::EndDraw"))?;
         Ok(())
     }
 }

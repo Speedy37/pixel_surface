@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 
 use raw_window_handle::OrbitalWindowHandle;
 
-use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Region, Result};
 
 fn redox_err(call: &'static str) -> impl FnOnce(syscall::Error) -> Error {
     move |e| Error::platform(call, e)
@@ -101,7 +101,7 @@ impl Backend for OrbitalBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         let window = self.window_size()?;
         if window == self.size {
             if self
@@ -138,7 +138,7 @@ impl Backend for OrbitalBackend {
         })
     }
 
-    fn present(&mut self, _index: u8, _damage: Rect) -> Result<()> {
+    fn present(&mut self, _index: u8, _damage: Region) -> Result<()> {
         if self.mapping.is_some() {
             self.mapped_last = true;
         } else {
@@ -158,7 +158,7 @@ impl Backend for OrbitalBackend {
                 dst.copy_from_slice(src);
             }
         }
-        // Orbital shows the whole window: it has no damage.
+        // The whole window: the damage Orbital can take is not sent.
         syscall::fsync(self.fd).map_err(redox_err("fsync"))?;
         Ok(())
     }

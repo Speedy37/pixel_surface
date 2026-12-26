@@ -1,4 +1,4 @@
-//! A DIB section copied to the window with `BitBlt`, one rectangle per frame.
+//! A DIB section copied to the window with `BitBlt`, only where it changed.
 //!
 //! Once GDI flushed it, `BitBlt` has copied the pixels into the DWM redirection surface (composed by
 //! WARP without a GPU), so a single buffer always holds the previous frame.
@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{Acquired, Backend, Contents, Error, Format, Rect, Result};
+use crate::{Acquired, Backend, Contents, Error, Format, Region, Result};
 
 pub(crate) struct Win32Backend {
     hwnd: HWND,
@@ -114,7 +114,7 @@ impl Backend for Win32Backend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         // GDI batches its calls: the pending `BitBlt` must read the pixels before they change.
         // SAFETY: no precondition.
         unsafe { GdiFlush() };
@@ -130,7 +130,7 @@ impl Backend for Win32Backend {
         })
     }
 
-    fn present(&mut self, _index: u8, damage: Rect) -> Result<()> {
+    fn present(&mut self, _index: u8, damage: Region) -> Result<()> {
         if damage.is_empty() {
             return Ok(());
         }
@@ -140,22 +140,26 @@ impl Backend for Win32Backend {
             if window_dc.is_null() {
                 return Err(Error::platform("GetDC", std::io::Error::last_os_error()));
             }
-            let ok = BitBlt(
-                window_dc,
-                damage.x as i32,
-                damage.y as i32,
-                damage.width as i32,
-                damage.height as i32,
-                self.dc,
-                damage.x as i32,
-                damage.y as i32,
-                SRCCOPY,
-            );
-            ReleaseDC(self.hwnd, window_dc);
-            if ok == 0 {
-                return Err(Error::platform("BitBlt", std::io::Error::last_os_error()));
+            let mut result = Ok(());
+            for rect in damage {
+                let ok = BitBlt(
+                    window_dc,
+                    rect.x as i32,
+                    rect.y as i32,
+                    rect.width as i32,
+                    rect.height as i32,
+                    self.dc,
+                    rect.x as i32,
+                    rect.y as i32,
+                    SRCCOPY,
+                );
+                if ok == 0 {
+                    result = Err(Error::platform("BitBlt", std::io::Error::last_os_error()));
+                    break;
+                }
             }
+            ReleaseDC(self.hwnd, window_dc);
+            result
         }
-        Ok(())
     }
 }

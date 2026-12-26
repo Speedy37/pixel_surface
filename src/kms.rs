@@ -30,7 +30,7 @@ use rustix::{
     mm::{MapFlags, ProtFlags},
 };
 
-use crate::{Acquired, Backend, Contents, Error, Format, Rect, Result};
+use crate::{Acquired, Backend, Contents, Error, Format, Region, Result};
 
 /// Enough to render a frame while one is on screen and another waits for the vertical blank.
 const BUFFERS: usize = 3;
@@ -348,7 +348,7 @@ impl KmsBackend {
         Ok(())
     }
 
-    fn flip_to(&mut self, index: usize, damage: Rect) -> Result<()> {
+    fn flip_to(&mut self, index: usize, damage: Region) -> Result<()> {
         let fb = self.frames[index].fb;
         match self.flip {
             Flip::Atomic => {
@@ -362,17 +362,17 @@ impl KmsBackend {
                 // Destroyed once committed: the commit keeps its own reference.
                 let clips = match atomic.plane_damage {
                     Some(prop) => {
-                        let rect = [
-                            damage.x as i32,
-                            damage.y as i32,
-                            damage.right() as i32,
-                            damage.bottom() as i32,
-                        ];
-                        let blob = self
-                            .card
-                            .create_property_blob(&rect)
-                            .map_err(drm_err("drmModeCreatePropertyBlob"))?;
-                        request.add_property(atomic.plane, prop, blob);
+                        // An array of `drm_mode_rect`.
+                        let mut rects: Vec<u8> = damage
+                            .into_iter()
+                            .flat_map(|rect| [rect.x, rect.y, rect.right(), rect.bottom()])
+                            .flat_map(|edge| (edge as i32).to_ne_bytes())
+                            .collect();
+                        let blob =
+                            drm_ffi::mode::create_property_blob(self.card.as_fd(), &mut rects)
+                                .map_err(drm_err("drmModeCreatePropertyBlob"))?;
+                        let blob = u64::from(blob.blob_id);
+                        request.add_property(atomic.plane, prop, property::Value::Blob(blob));
                         Some(blob)
                     }
                     None => None,
@@ -381,7 +381,7 @@ impl KmsBackend {
                     AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT,
                     request,
                 );
-                if let Some(property::Value::Blob(blob)) = clips {
+                if let Some(blob) = clips {
                     let _ = self.card.destroy_property_blob(blob);
                 }
                 result.map_err(drm_err("drmModeAtomicCommit"))?;
@@ -402,14 +402,19 @@ impl KmsBackend {
                 }
             }
             Flip::None => {
-                let clip = ClipRect::new(
-                    damage.x as u16,
-                    damage.y as u16,
-                    damage.right() as u16,
-                    damage.bottom() as u16,
-                );
+                let clips: Vec<ClipRect> = damage
+                    .into_iter()
+                    .map(|rect| {
+                        ClipRect::new(
+                            rect.x as u16,
+                            rect.y as u16,
+                            rect.right() as u16,
+                            rect.bottom() as u16,
+                        )
+                    })
+                    .collect();
                 // Drivers that scan out the buffer itself don't need it, and may not implement it.
-                if let Err(e) = self.card.dirty_framebuffer(fb, &[clip])
+                if let Err(e) = self.card.dirty_framebuffer(fb, &clips)
                     && e.raw_os_error() != Some(rustix::io::Errno::NOSYS.raw_os_error())
                 {
                     return Err(drm_err("drmModeDirtyFB")(e));
@@ -566,7 +571,7 @@ impl Backend for KmsBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         let index = if self.flip == Flip::None {
             // The single buffer, shown while written.
             match self.screen.shown {
@@ -586,7 +591,7 @@ impl Backend for KmsBackend {
         })
     }
 
-    fn present(&mut self, index: u8, damage: Rect) -> Result<()> {
+    fn present(&mut self, index: u8, damage: Region) -> Result<()> {
         let index = index as usize;
         // A single flip in flight: the kernel refuses another one.
         self.wait_flip();

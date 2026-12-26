@@ -1,5 +1,5 @@
 //! `AHardwareBuffer`s shown by an `ASurfaceControl` child of the window (API 29), which the composer
-//! may scan out as an overlay, or `ANativeWindow_lock` before API 29.
+//! may scan out as an overlay, or a copy to `ANativeWindow_lock` before API 29.
 //!
 //! Android has no BGRA format: the pixels are RGBA.
 //!
@@ -24,7 +24,7 @@ use ndk_sys::{
 };
 use raw_window_handle::AndroidNdkWindowHandle;
 
-use crate::{Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Region, Result};
 
 #[repr(C)]
 struct ASurfaceControl {
@@ -280,7 +280,7 @@ impl Backend for ControlBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         self.collect_releases();
         let free = |buffers: &[(NonNull<AHardwareBuffer>, BufferState)]| {
             buffers
@@ -316,8 +316,7 @@ impl Backend for ControlBackend {
         if let BufferState::Free(fence) = core::mem::replace(state, BufferState::Locked) {
             let fence = fence.map_or(-1, OwnedFd::into_raw_fd);
             let mut ptr = null_mut();
-            // The whole buffer: the redraw region, which grows the damage by what this buffer missed,
-            // is only known once the buffer is chosen.
+            // The whole buffer: what will be drawn is not known yet.
             // SAFETY: the lock waits for the fence and takes it.
             let status = unsafe {
                 (self.api.lock)(
@@ -351,10 +350,10 @@ impl Backend for ControlBackend {
         unsafe { (self.api.unlock)(buffer.as_ptr(), &mut fence) };
         // SAFETY: the unlock returns a fence we own, -1 for none.
         *state = BufferState::Free((fence >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fence) }));
-        self.acquire(_damage)
+        self.acquire()
     }
 
-    fn present(&mut self, index: u8, damage: Rect) -> Result<()> {
+    fn present(&mut self, index: u8, damage: Region) -> Result<()> {
         let index = index as usize;
         let buffer = self.buffers[index].0;
         let mut fence = -1;
@@ -372,17 +371,34 @@ impl Backend for ControlBackend {
             generation: self.generation,
             replaced,
         });
-        let rect = ARect {
-            left: damage.x as i32,
-            top: damage.y as i32,
-            right: damage.right() as i32,
-            bottom: damage.bottom() as i32,
-        };
+        let mut rects: Vec<ARect> = damage
+            .into_iter()
+            .map(|rect| ARect {
+                left: rect.x as i32,
+                top: rect.y as i32,
+                right: rect.right() as i32,
+                bottom: rect.bottom() as i32,
+            })
+            .collect();
+        if rects.is_empty() {
+            // An empty rectangle, as no rectangle means everything.
+            rects.push(ARect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            });
+        }
         // SAFETY: the transaction takes the fence, and calls `on_complete` once with its context.
         unsafe {
             let transaction = (self.api.transaction_create)();
             (self.api.set_buffer)(transaction, self.control, buffer.as_ptr(), fence);
-            (self.api.set_damage)(transaction, self.control, &rect, 1);
+            (self.api.set_damage)(
+                transaction,
+                self.control,
+                rects.as_ptr(),
+                rects.len() as u32,
+            );
             (self.api.set_transparency)(transaction, self.control, self.transparency);
             (self.api.set_on_complete)(transaction, Box::into_raw(completion).cast(), on_complete);
             (self.api.transaction_apply)(transaction);
@@ -392,11 +408,14 @@ impl Backend for ControlBackend {
     }
 }
 
-/// `ANativeWindow_lock`, which copies back the previous frame outside of the dirty rectangle, and may
-/// grow it.
+/// Our own pixels, copied where they changed to the buffer of `ANativeWindow_lock`: it takes the damage
+/// before the buffer is written, and may grow it.
 struct LockBackend {
     format: ANativeWindow_LegacyFormat,
-    locked: bool,
+    pixels: Vec<u32>,
+    size: (u32, u32),
+    /// The pixels are new, zero-filled, and not handed out yet.
+    fresh: bool,
 }
 
 pub(crate) struct AndroidBackend {
@@ -459,19 +478,83 @@ impl LockBackend {
                 Alpha::Opaque => ANativeWindow_LegacyFormat::WINDOW_FORMAT_RGBX_8888,
                 Alpha::Premultiplied => ANativeWindow_LegacyFormat::WINDOW_FORMAT_RGBA_8888,
             },
-            locked: false,
+            pixels: Vec::new(),
+            size: (0, 0),
+            fresh: false,
         }
+    }
+
+    fn acquire(&mut self) -> Acquired {
+        Acquired {
+            index: 0,
+            ptr: self.pixels.as_mut_ptr(),
+            stride: self.size.0,
+            contents: if core::mem::take(&mut self.fresh) {
+                Contents::Zeroed
+            } else {
+                Contents::History
+            },
+        }
+    }
+
+    fn present(&self, window: NonNull<ANativeWindow>, damage: Region) -> Result<()> {
+        if damage.is_empty() {
+            return Ok(());
+        }
+        let bounds = damage.bounds();
+        let mut dirty = ARect {
+            left: bounds.x as i32,
+            top: bounds.y as i32,
+            right: bounds.right() as i32,
+            bottom: bounds.bottom() as i32,
+        };
+        let mut buffer = core::mem::MaybeUninit::<ANativeWindow_Buffer>::zeroed();
+        // SAFETY: a live window, the dirty rectangle is updated to what must be written.
+        let status = unsafe {
+            ndk_sys::ANativeWindow_lock(window.as_ptr(), buffer.as_mut_ptr(), &mut dirty)
+        };
+        if status != 0 {
+            return Err(Error::platform("ANativeWindow_lock", status));
+        }
+        // SAFETY: filled by a successful lock.
+        let buffer = unsafe { buffer.assume_init() };
+        let left = dirty.left.max(0) as u32;
+        let top = dirty.top.max(0) as u32;
+        let dirty = Rect::new(
+            left,
+            top,
+            (dirty.right.max(0) as u32).saturating_sub(left),
+            (dirty.bottom.max(0) as u32).saturating_sub(top),
+        )
+        .intersect(Rect::new(0, 0, self.size.0, self.size.1))
+        .intersect(Rect::new(
+            0,
+            0,
+            buffer.width.max(0) as u32,
+            buffer.height.max(0) as u32,
+        ));
+        let bits = buffer.bits.cast::<u32>();
+        for y in dirty.y as usize..dirty.bottom() as usize {
+            let start = y * self.size.0 as usize + dirty.x as usize;
+            let row = &self.pixels[start..start + dirty.width as usize];
+            // SAFETY: the rectangle is inside the locked buffer, of 32 bits pixels, that nothing
+            // else accesses.
+            unsafe {
+                let dst = bits.add(y * buffer.stride as usize + dirty.x as usize);
+                core::ptr::copy_nonoverlapping(row.as_ptr(), dst, row.len());
+            }
+        }
+        // SAFETY: locked above.
+        let status = unsafe { ndk_sys::ANativeWindow_unlockAndPost(window.as_ptr()) };
+        if status != 0 {
+            return Err(Error::platform("ANativeWindow_unlockAndPost", status));
+        }
+        Ok(())
     }
 }
 
 impl Drop for AndroidBackend {
     fn drop(&mut self) {
-        if let Inner::Lock(lock) = &self.inner
-            && lock.locked
-        {
-            // SAFETY: locked by `acquire`.
-            unsafe { ndk_sys::ANativeWindow_unlockAndPost(self.window.as_ptr()) };
-        }
         // Release the control before the window.
         self.inner = Inner::Lock(LockBackend::new(Alpha::Opaque));
         // SAFETY: acquired in `new`.
@@ -500,64 +583,25 @@ impl Backend for AndroidBackend {
                 if status != 0 {
                     return Err(Error::platform("ANativeWindow_setBuffersGeometry", status));
                 }
+                lock.pixels = vec![0; width as usize * height as usize];
+                lock.size = (width, height);
+                lock.fresh = true;
                 Ok(())
             }
         }
     }
 
-    fn acquire(&mut self, damage: Rect) -> Result<Acquired> {
-        let lock = match &mut self.inner {
-            Inner::Control(control) => return control.acquire(damage),
-            Inner::Lock(lock) => lock,
-        };
-        if lock.locked {
-            // SAFETY: locked by a frame dropped without being presented.
-            unsafe { ndk_sys::ANativeWindow_unlockAndPost(self.window.as_ptr()) };
-            lock.locked = false;
+    fn acquire(&mut self) -> Result<Acquired> {
+        match &mut self.inner {
+            Inner::Control(control) => control.acquire(),
+            Inner::Lock(lock) => Ok(lock.acquire()),
         }
-        let mut buffer = core::mem::MaybeUninit::<ANativeWindow_Buffer>::zeroed();
-        let mut dirty = ARect {
-            left: damage.x as i32,
-            top: damage.y as i32,
-            right: damage.right() as i32,
-            bottom: damage.bottom() as i32,
-        };
-        // SAFETY: a live window, the dirty rectangle is updated to what must be redrawn.
-        let status = unsafe {
-            ndk_sys::ANativeWindow_lock(self.window.as_ptr(), buffer.as_mut_ptr(), &mut dirty)
-        };
-        if status != 0 {
-            return Err(Error::platform("ANativeWindow_lock", status));
-        }
-        lock.locked = true;
-        // SAFETY: filled by a successful lock.
-        let buffer = unsafe { buffer.assume_init() };
-        let left = dirty.left.max(0) as u32;
-        let top = dirty.top.max(0) as u32;
-        Ok(Acquired {
-            index: 0,
-            ptr: buffer.bits.cast(),
-            stride: buffer.stride as u32,
-            contents: Contents::Previous(Rect::new(
-                left,
-                top,
-                (dirty.right.max(0) as u32).saturating_sub(left),
-                (dirty.bottom.max(0) as u32).saturating_sub(top),
-            )),
-        })
     }
 
-    fn present(&mut self, index: u8, damage: Rect) -> Result<()> {
-        let lock = match &mut self.inner {
-            Inner::Control(control) => return control.present(index, damage),
-            Inner::Lock(lock) => lock,
-        };
-        lock.locked = false;
-        // SAFETY: locked by `acquire`.
-        let status = unsafe { ndk_sys::ANativeWindow_unlockAndPost(self.window.as_ptr()) };
-        if status != 0 {
-            return Err(Error::platform("ANativeWindow_unlockAndPost", status));
+    fn present(&mut self, index: u8, damage: Region) -> Result<()> {
+        match &mut self.inner {
+            Inner::Control(control) => control.present(index, damage),
+            Inner::Lock(lock) => lock.present(self.window, damage),
         }
-        Ok(())
     }
 }

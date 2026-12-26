@@ -5,8 +5,8 @@ without a GPU too.
 
 `pixel_surface` hands out the native buffers of the window: you render straight into the memory the
 compositor reads, in its pixel format and at its row stride, so no conversion pass runs. You tell it
-what changes before rendering, and it tells you what to redraw so that a buffer from a swap chain
-matches the new frame.
+what changes, and it tells you what to redraw so that a buffer from a swap chain matches the new
+frame.
 
 ```rust
 use pixel_surface::{Alpha, Rect, Surface};
@@ -14,16 +14,18 @@ use pixel_surface::{Alpha, Rect, Surface};
 let mut surface = Surface::new(window.clone(), Alpha::Opaque)?;
 surface.resize(width, height)?;
 
-// Each frame: what changes, `None` for everything.
-let mut frame = surface.begin(Some(Rect::new(10, 10, 100, 100)))?;
-let redraw = frame.redraw(); // the damage, grown by what this buffer missed
+// Each frame: what changes, `Region::ALL` for everything.
+let damage = [Rect::new(10, 10, 100, 100), Rect::new(500, 400, 20, 20)];
+let mut frame = surface.begin()?;
 let stride = frame.stride(); // in pixels, can be more than the width
-let pixels = frame.pixels_mut(); // `u32` pixels in `frame.format()`
-for y in redraw.y..redraw.bottom() {
-    let row = (y * stride) as usize;
-    pixels[row + redraw.x as usize..row + redraw.right() as usize].fill(0xff_20_40_80);
+for rect in frame.redraw(damage) { // the damage, and what this buffer missed
+    let pixels = frame.pixels_mut(); // `u32` pixels in `frame.format()`
+    for y in rect.y..rect.bottom() {
+        let row = (y * stride) as usize;
+        pixels[row + rect.x as usize..row + rect.right() as usize].fill(0xff_20_40_80);
+    }
 }
-frame.present()?;
+frame.present(damage)?;
 ```
 
 `window` is anything implementing `HasWindowHandle` and `HasDisplayHandle` from
@@ -31,18 +33,20 @@ frame.present()?;
 
 ## Concepts
 
-- **Damage first.** `Surface::begin` takes the region that changes before you write any pixel,
-  because Android and Windows Composition need it to hand out the buffer.
-- **Redraw region.** `Frame::redraw` is the damage plus what changed since this buffer was last
-  shown: render exactly it. Outside of it, the buffer already holds the previous frame.
+- **Damage.** What changed since the last frame shown, given to `Frame::present`: a `Region` of a few
+  rectangles that never overlap, made from a `Rect` or a list of them. It must cover every pixel that
+  changed.
+- **Redraw region.** The buffer you get may be a few frames old. `Frame::redraw(damage)` adds to the
+  damage what the buffer missed: once presented, every pixel inside must match the new frame, and
+  those outside already do.
 - **Native format.** `Surface::format` is `Bgra8` everywhere but on Android and the web, which are
   `Rgba8`. A pixel is a `u32`: in `Bgra8`, it reads `0xAARRGGBB`.
 - **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): index pixels
   with `y * stride + x`.
-- **Buffer id and age.** For renderers that cache state per buffer: `Frame::id` identifies the
-  contents of a buffer, and `Frame::age` how many frames old they are.
+- **Buffer id and age.** For renderers that cache state per buffer, and can redraw less: `Frame::id`
+  identifies the contents of a buffer, and `Frame::age` how many frames old they are.
 - **Zero-filled when new.** A buffer that holds no frame (`age() == 0`: the first frames, after a
-  resize or `invalidate`) is zero-filled, padding included, and its redraw region is everything.
+  resize or `invalidate`) is zero-filled, padding included, and it missed everything.
   Memory the platform allocates zeroed is not cleared again.
 - **Alpha.** `Alpha::Premultiplied` blends the window over what is behind it, where the platform
   supports it; `Surface::new` returns `Error::UnsupportedAlpha` otherwise.
@@ -56,7 +60,7 @@ frame.present()?;
 | Win32 | DIB section, `BitBlt` of the damage | | builds |
 | Win32 transparent, WinRT | `CompositionDrawingSurface`, the damage uploaded with D3D11 | WARP without GPU | builds |
 | macOS, iOS | `IOSurface` as the contents of a `CALayer`, no copy | | builds |
-| Android | `ASurfaceControl` + `AHardwareBuffer` (API 29), no copy | `ANativeWindow_lock` | builds |
+| Android | `ASurfaceControl` + `AHardwareBuffer` (API 29), no copy | a copy of the damage to `ANativeWindow_lock` | builds |
 | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | legacy page flip, `drmModeDirtyFB` | builds |
 | Web | `putImageData` of the damage, viewing the wasm memory | a copy with threads | builds |
 | Redox | the mapped pixels of the Orbital window | a copy while it resizes | builds |
@@ -73,7 +77,8 @@ frame.present()?;
   logind or seatd. When another virtual terminal takes the screen, presenting returns `Error::Lost`;
   present again once it is back. The screen gets back what it showed when the surface is dropped.
 - **macOS and iOS**: create the surface on the main thread.
-- **Lost frames**: a frame that fails to present makes the next one redraw everything.
+- **Lost frames**: a frame that fails to present makes the next one redraw everything. One dropped
+  instead of presented is canceled: its damage belongs to the next one.
 
 ## Compared to softbuffer, pixels and minifb
 
@@ -86,8 +91,8 @@ As of softbuffer 0.4.8, pixels 0.17.2 and minifb 0.29.0.
 | Pixel format | the native one: BGRA, RGBA on Android and the web | `0RGB` everywhere, converted on Android and the web | RGBA, uploaded to a texture | `0RGB` |
 | You write in | the native buffer | its buffer, the native one on most platforms | its `Vec`, uploaded each frame | your slice, copied each frame |
 | Rows | padded as the platform wants (`stride`) | not padded: copied where the platform pads | not padded | not padded |
-| Damage | given before rendering, sent to the compositor | given at present, sent to the compositor | none: the whole frame is uploaded | none |
-| Buffer reuse | id and age everywhere, redraw region computed | age, 0 on macOS and Android | n/a | n/a |
+| Damage | several rectangles given at present, sent to the compositor | given at present, sent to the compositor | none: the whole frame is uploaded | none |
+| Buffer reuse | id, age and redraw region everywhere | age, 0 on macOS and Android | n/a | n/a |
 | Zero-copy on macOS / iOS | yes, `IOSurface` | no, a `CGImage` per frame | n/a (GPU) | n/a (Metal) |
 | Zero-copy on Android | yes, `AHardwareBuffer` (API 29) | no, converted to RGBA | n/a (GPU) | not supported |
 | Transparent windows | where the platform allows | no, alpha ignored | yes, through wgpu | some platforms |

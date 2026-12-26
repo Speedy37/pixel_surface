@@ -12,7 +12,7 @@ use web_sys::{
     OffscreenCanvasRenderingContext2d,
 };
 
-use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, Rect, Region, Result};
 
 fn js_err(call: &'static str) -> impl FnOnce(JsValue) -> Error {
     move |e| Error::platform(call, format!("{e:?}"))
@@ -121,6 +121,25 @@ impl WebBackend {
 
         image.map_err(js_err("ImageData"))
     }
+
+    /// Copy a rectangle of the pixels to the canvas.
+    fn put(&self, rect: Rect) -> Result<()> {
+        let image = self.rows(rect.y, rect.height)?;
+        let (x, y) = (f64::from(rect.x), f64::from(rect.y));
+        let (width, height) = (f64::from(rect.width), f64::from(rect.height));
+        // The image starts at column 0 of row `rect.y`: only its damaged columns are put.
+        match &self.canvas {
+            Canvas::Element { context, .. } => context
+                .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+                    &image, 0.0, y, x, 0.0, width, height,
+                ),
+            Canvas::Offscreen { context, .. } => context
+                .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+                    &image, 0.0, y, x, 0.0, width, height,
+                ),
+        }
+        .map_err(js_err("putImageData"))
+    }
 }
 
 impl Backend for WebBackend {
@@ -146,7 +165,7 @@ impl Backend for WebBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         Ok(Acquired {
             index: 0,
             ptr: self.pixels.as_mut_ptr(),
@@ -159,24 +178,10 @@ impl Backend for WebBackend {
         })
     }
 
-    fn present(&mut self, _index: u8, damage: Rect) -> Result<()> {
-        if damage.is_empty() {
-            return Ok(());
+    fn present(&mut self, _index: u8, damage: Region) -> Result<()> {
+        for rect in damage {
+            self.put(rect)?;
         }
-        let image = self.rows(damage.y, damage.height)?;
-        let (x, y) = (f64::from(damage.x), f64::from(damage.y));
-        let (width, height) = (f64::from(damage.width), f64::from(damage.height));
-        // The image starts at column 0 of row `damage.y`: only its damaged columns are put.
-        match &self.canvas {
-            Canvas::Element { context, .. } => context
-                .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
-                    &image, 0.0, y, x, 0.0, width, height,
-                ),
-            Canvas::Offscreen { context, .. } => context
-                .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
-                    &image, 0.0, y, x, 0.0, width, height,
-                ),
-        }
-        .map_err(js_err("putImageData"))
+        Ok(())
     }
 }

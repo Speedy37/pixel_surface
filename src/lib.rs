@@ -1,12 +1,11 @@
 //! Present CPU rendered pixels to a window, with as few copies as each platform allows.
 //!
 //! The surface hands out its native buffers directly: the caller renders in the [`Format`] the
-//! platform scans out (BGRA everywhere but Android, which is RGBA) and honors the row [`Frame::stride`],
-//! so no conversion pass ever runs.
+//! platform reads (BGRA everywhere but Android and the web, which are RGBA) and honors the row
+//! [`Frame::stride`], so no conversion pass ever runs.
 //!
-//! The damage is given when the frame begins, because some platforms (Android, Windows Composition)
-//! need it before the pixels are written. The surface keeps the damage history of its buffers and
-//! returns in [`Frame::redraw`] the region that must be rendered so the buffer matches the new frame.
+//! The buffer of a frame may hold an older one than the last shown. The surface keeps the damage of
+//! the last frames, and [`Frame::redraw`] adds to that of the new one what the buffer missed.
 //!
 //! | Platform | Modern path | Fallback |
 //! |---|---|---|
@@ -15,7 +14,7 @@
 //! | Win32 | DIB section + `BitBlt` | — |
 //! | WinRT | `CompositionDrawingSurface` with a D3D11 device | WARP device without GPU |
 //! | macOS / iOS | `IOSurface` set as the `CALayer` contents | — |
-//! | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | `ANativeWindow_lock` |
+//! | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | a copy to `ANativeWindow_lock` |
 //! | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS` | legacy flip, `drmModeDirtyFB` |
 //! | Web | `putImageData` of the damage, viewing the memory of the module | a copy with threads |
 //! | Redox | the mapped pixels of the Orbital window | a copy while it resizes |
@@ -25,14 +24,16 @@
 //! use pixel_surface::{Alpha, Rect, Surface};
 //! let mut surface = Surface::new(window, Alpha::Opaque)?;
 //! surface.resize(640, 480)?;
-//! let mut frame = surface.begin(Some(Rect::new(10, 10, 100, 100)))?;
-//! let redraw = frame.redraw();
+//! let damage = [Rect::new(10, 10, 100, 100), Rect::new(500, 400, 20, 20)];
+//! let mut frame = surface.begin()?;
 //! let stride = frame.stride();
-//! let pixels = frame.pixels_mut();
-//! for y in redraw.y..redraw.bottom() {
-//!     pixels[(y * stride + redraw.x) as usize..(y * stride + redraw.right()) as usize].fill(0xff_00_00_ff);
+//! for rect in frame.redraw(damage) {
+//!     let pixels = frame.pixels_mut();
+//!     for y in rect.y..rect.bottom() {
+//!         pixels[(y * stride + rect.x) as usize..(y * stride + rect.right()) as usize].fill(0xff_00_00_ff);
+//!     }
 //! }
-//! frame.present()?;
+//! frame.present(damage)?;
 //! # Ok(()) }
 //! ```
 
@@ -43,6 +44,7 @@
 )]
 
 mod damage;
+mod region;
 #[cfg(all(
     any(feature = "wayland", feature = "x11"),
     unix,
@@ -98,6 +100,7 @@ pub use raw_window_handle;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use damage::DamageHistory;
+pub use region::Region;
 
 /// The order of the color channels of a pixel in memory.
 ///
@@ -190,9 +193,7 @@ impl Rect {
 
 /// Identifies the contents of one of the buffers of a surface, until the next [`Surface::resize`].
 ///
-/// Renderers that cache state per buffer key it by this id. A platform that copies the previous
-/// frame into the buffer it hands out (`ANativeWindow_lock`) has a single id, whatever the number of
-/// buffers it rotates.
+/// Renderers that cache state per buffer key it by this id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u8);
 
@@ -272,7 +273,7 @@ pub(crate) struct Acquired {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     dead_code,
-    reason = "Each platform constructs some of them: `Previous` only Android, `Lost` only Redox"
+    reason = "Each platform constructs some of them: `Lost` only Redox"
 )]
 pub(crate) enum Contents {
     /// The frame it was last presented with, as the [`DamageHistory`] tracks.
@@ -281,9 +282,6 @@ pub(crate) enum Contents {
     Zeroed,
     /// Unknown: the surface zero-fills it.
     Lost,
-    /// The previous frame outside of this region, copied there by the platform
-    /// (`ANativeWindow_lock`), which may have grown the damage to it.
-    Previous(Rect),
 }
 
 /// The interface each platform implements.
@@ -298,11 +296,11 @@ pub(crate) trait Backend {
     /// Drop the buffers of the previous size: the next [`Backend::acquire`] creates new ones.
     fn resize(&mut self, width: u32, height: u32) -> Result<()>;
 
-    /// Get a buffer the compositor is done with. `damage` is the part the caller is going to change.
-    fn acquire(&mut self, damage: Rect) -> Result<Acquired>;
+    /// Get a buffer the compositor is done with.
+    fn acquire(&mut self) -> Result<Acquired>;
 
     /// Show the acquired buffer, the pixels outside `damage` being the same as the previously shown buffer.
-    fn present(&mut self, index: u8, damage: Rect) -> Result<()>;
+    fn present(&mut self, index: u8, damage: Region) -> Result<()>;
 }
 
 /// The most buffers a backend allocates, enough for a compositor that holds two of them.
@@ -386,23 +384,21 @@ impl<W> Surface<W> {
         self.history.reset();
     }
 
-    /// Start a frame where `damage` (everything when `None`) changes.
-    pub fn begin(&mut self, damage: Option<Rect>) -> Result<Frame<'_, W>> {
+    /// Start a frame: get a buffer to draw in.
+    pub fn begin(&mut self) -> Result<Frame<'_, W>> {
         let (width, height) = self.size.ok_or(Error::NotSized)?;
-        let full = Rect::new(0, 0, width, height);
-        let damage = damage.map_or(full, |damage| damage.intersect(full));
-        let acquired = self.backend.acquire(damage)?;
+        let acquired = self.backend.acquire()?;
         let age = self.history.age(acquired.index);
-        let (age, redraw, zero) = match acquired.contents {
-            Contents::History if age > 0 => (
-                age,
-                self.history.redraw(acquired.index, damage, full),
-                false,
-            ),
-            Contents::Previous(redraw) if age > 0 => (age, redraw.intersect(full), false),
-            Contents::Zeroed => (0, full, false),
-            // A frame that was never presented, or lost: the promise of zeros has a cost here.
-            Contents::History | Contents::Previous(_) | Contents::Lost => (0, full, true),
+        let (age, zero) = match acquired.contents {
+            Contents::History => (age, age == 0),
+            Contents::Zeroed => (0, false),
+            Contents::Lost => (0, true),
+        };
+        let full = Rect::new(0, 0, width, height);
+        let missed = if age > 0 {
+            self.history.missed(acquired.index, full)
+        } else {
+            full.into()
         };
         let mut frame = Frame {
             surface: self,
@@ -412,10 +408,11 @@ impl<W> Surface<W> {
             width,
             height,
             age,
-            redraw,
+            missed,
             written: false,
         };
         if zero {
+            // A frame that was never presented, or lost: the promise of zeros has a cost here.
             frame.pixels_mut().fill(0);
         }
         Ok(frame)
@@ -424,8 +421,8 @@ impl<W> Surface<W> {
 
 /// A buffer being written, shown by [`Frame::present`].
 ///
-/// Dropping it cancels the frame: once written, the contents of its buffer are forgotten. Before
-/// Android 10, the platform shows it nonetheless.
+/// Dropping it cancels the frame: once written, the contents of its buffer are forgotten. What
+/// changed in it is still to be shown, so belongs to the damage of the next frame.
 pub struct Frame<'a, W> {
     surface: &'a mut Surface<W>,
     index: u8,
@@ -434,7 +431,7 @@ pub struct Frame<'a, W> {
     width: u32,
     height: u32,
     age: u8,
-    redraw: Rect,
+    missed: Region,
     /// The pixels may differ from the frame the history has for this buffer.
     written: bool,
 }
@@ -452,20 +449,27 @@ impl<W> Frame<'_, W> {
         BufferId(self.index)
     }
 
-    /// How many frames old the contents of this buffer are: 1 when they are the previous frame, even
-    /// if the platform copied it into another buffer.
+    /// How many frames old the contents of this buffer are: 1 when they are the previous frame.
     ///
     /// 0 when the buffer holds no frame: it is then zero-filled, padding included, and
-    /// [`Frame::redraw`] is the whole surface.
+    /// [`Frame::missed`] is the whole surface.
     pub fn age(&self) -> u8 {
         self.age
     }
 
-    /// The region to render: the damage, grown by what changed since this buffer was last shown.
+    /// What to draw for a frame where `damage` changes: it, and what this buffer missed.
     ///
-    /// The pixels outside of it already hold the previous frame.
-    pub fn redraw(&self) -> Rect {
-        self.redraw
+    /// When presented, every pixel inside must match the new frame, those outside already do. A
+    /// renderer that knows some of them are right, from [`Frame::id`] and [`Frame::age`], can skip
+    /// them.
+    pub fn redraw(&self, damage: impl Into<Region>) -> Region {
+        let full = Rect::new(0, 0, self.width, self.height);
+        self.missed.union(damage.into().intersect(full))
+    }
+
+    /// What changed since this buffer was last shown, everything when it holds no frame.
+    pub fn missed(&self) -> Region {
+        self.missed
     }
 
     pub fn width(&self) -> u32 {
@@ -501,18 +505,21 @@ impl<W> Frame<'_, W> {
         unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len()) }
     }
 
-    /// Show the frame, [`Frame::redraw`] being the changed region.
-    pub fn present(self) -> Result<()> {
-        let redraw = self.redraw;
-        self.present_damage(redraw)
-    }
-
-    /// Show the frame where only `damage` changed. It must cover every pixel that differs from the
-    /// previous frame, and be inside [`Frame::redraw`] for the other buffers to be tracked correctly.
-    pub fn present_damage(mut self, damage: Rect) -> Result<()> {
-        let damage = damage.intersect(Rect::new(0, 0, self.width, self.height));
+    /// Show the frame, `damage` being what changed since the last one shown: [`Region::ALL`] when
+    /// unknown.
+    ///
+    /// The buffer must then hold the whole new frame: [`Frame::redraw`] tells what to draw for that.
+    /// A pixel that differs from the last frame outside of `damage` may not be shown, or flicker.
+    ///
+    /// A frame that fails to be shown makes the next one redraw everything.
+    pub fn present(mut self, damage: impl Into<Region>) -> Result<()> {
+        let full = Rect::new(0, 0, self.width, self.height);
+        let damage = if self.surface.history.is_empty() {
+            full.into()
+        } else {
+            damage.into().intersect(full)
+        };
         if let Err(e) = self.surface.backend.present(self.index, damage) {
-            // The caller rendered the frame as if it were shown: the next one redraws everything.
             self.surface.history.reset();
             return Err(e);
         }
@@ -596,14 +603,20 @@ fn new_backend(
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
     use super::*;
 
-    /// A single buffer, full of garbage when new, as native memory may be.
+    /// Buffers handed out in turn, full of garbage when new, as native memory may be.
     struct Fake {
-        pixels: Vec<u32>,
+        buffers: Vec<Vec<u32>>,
+        /// The buffer last handed out.
+        index: usize,
         width: u32,
-        /// Resizing to this width fails, once the previous buffer is gone.
+        /// Resizing to this width fails, once the previous buffers are gone.
         refused_width: u32,
+        /// The damage last presented.
+        presented: Rc<RefCell<Region>>,
     }
 
     impl Backend for Fake {
@@ -612,121 +625,195 @@ mod tests {
         }
 
         fn resize(&mut self, width: u32, height: u32) -> Result<()> {
-            self.pixels.clear();
+            for buffer in &mut self.buffers {
+                buffer.clear();
+            }
             if width == self.refused_width {
                 return Err(Error::InvalidSize { width, height });
             }
             // Padded rows, garbage in the padding too.
-            self.pixels = vec![0xdead_beef; (width as usize + 3) * height as usize];
+            for buffer in &mut self.buffers {
+                buffer.resize((width as usize + 3) * height as usize, 0xdead_beef);
+            }
             self.width = width;
             Ok(())
         }
 
-        fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+        fn acquire(&mut self) -> Result<Acquired> {
+            self.index = (self.index + 1) % self.buffers.len();
             Ok(Acquired {
-                index: 0,
-                ptr: self.pixels.as_mut_ptr(),
+                index: self.index as u8,
+                ptr: self.buffers[self.index].as_mut_ptr(),
                 stride: self.width + 3,
                 contents: Contents::History,
             })
         }
 
-        fn present(&mut self, _index: u8, _damage: Rect) -> Result<()> {
+        fn present(&mut self, _index: u8, damage: Region) -> Result<()> {
+            *self.presented.borrow_mut() = damage;
             Ok(())
         }
     }
 
-    fn surface() -> Surface<()> {
+    const FULL: Rect = Rect::new(0, 0, 4, 3);
+
+    /// A surface of 4x3, and the damage it last presented.
+    fn surface(buffers: usize) -> (Surface<()>, Rc<RefCell<Region>>) {
+        let presented = Rc::default();
         let mut surface = Surface {
             backend: Box::new(Fake {
-                pixels: Vec::new(),
+                buffers: vec![Vec::new(); buffers],
+                index: 0,
                 width: 0,
                 refused_width: 13,
+                presented: Rc::clone(&presented),
             }),
             history: DamageHistory::default(),
             size: None,
             _window: (),
         };
-        surface.resize(4, 3).unwrap();
-        surface
+        surface.resize(FULL.width, FULL.height).unwrap();
+        (surface, presented)
+    }
+
+    /// Fill `region` of the frame.
+    fn fill(frame: &mut Frame<'_, ()>, region: Region, color: u32) {
+        let stride = frame.stride();
+        for rect in region {
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    frame.pixels_mut()[(y * stride + x) as usize] = color;
+                }
+            }
+        }
     }
 
     #[test]
     fn a_new_buffer_is_zero_filled() {
-        let mut surface = surface();
-        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        let (mut surface, _) = surface(1);
+        let frame = surface.begin().unwrap();
         assert_eq!(frame.age(), 0);
-        assert_eq!(frame.redraw(), Rect::new(0, 0, 4, 3), "everything");
+        assert_eq!(frame.missed().rects(), [FULL], "everything");
         assert!(frame.pixels().iter().all(|&p| p == 0), "padding included");
     }
 
     #[test]
     fn a_presented_buffer_keeps_its_frame() {
-        let mut surface = surface();
-        let mut frame = surface.begin(None).unwrap();
+        let (mut surface, _) = surface(1);
+        let mut frame = surface.begin().unwrap();
         frame.pixels_mut().fill(7);
-        frame.present().unwrap();
-        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        frame.present(Region::ALL).unwrap();
+        let frame = surface.begin().unwrap();
         assert_eq!(frame.age(), 1);
-        assert_eq!(frame.redraw(), Rect::new(1, 1, 1, 1), "only the damage");
+        let damage = Rect::new(1, 1, 1, 1);
+        assert_eq!(frame.redraw(damage).rects(), [damage], "only the damage");
         assert!(frame.pixels().iter().all(|&p| p == 7), "not cleared");
     }
 
     #[test]
     fn an_invalidated_buffer_is_zero_filled() {
-        let mut surface = surface();
-        let mut frame = surface.begin(None).unwrap();
+        let (mut surface, _) = surface(1);
+        let mut frame = surface.begin().unwrap();
         frame.pixels_mut().fill(7);
-        frame.present().unwrap();
+        frame.present(Region::ALL).unwrap();
         surface.invalidate();
-        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        let frame = surface.begin().unwrap();
         assert_eq!(frame.age(), 0);
         assert!(frame.pixels().iter().all(|&p| p == 0));
     }
 
+    /// Drawing only what is asked, each buffer holds the whole frame, and small changes stay small.
+    #[test]
+    fn every_buffer_catches_up() {
+        for buffers in 1..=MAX_BUFFERS {
+            let (mut surface, presented) = surface(buffers);
+            let mut expected = [0; 12];
+            for n in 0..40 {
+                let damage = Rect::new(n % 4, n % 3, 1, 1);
+                expected[(damage.y * 4 + damage.x) as usize] = n + 1;
+
+                let mut frame = surface.begin().unwrap();
+                let redraw = frame.redraw(damage);
+                for (i, &color) in expected.iter().enumerate() {
+                    let pixel = Rect::new(i as u32 % 4, i as u32 / 4, 1, 1);
+                    fill(&mut frame, redraw.intersect(pixel), color);
+                }
+                let shown: Vec<u32> = (0..3)
+                    .flat_map(|y| &frame.pixels()[y * 7..y * 7 + 4])
+                    .copied()
+                    .collect();
+                assert_eq!(shown, expected, "frame {n} of {buffers} buffers");
+                if n as usize >= MAX_BUFFERS {
+                    assert_eq!(frame.age() as usize, buffers);
+                }
+                frame.present(damage).unwrap();
+                let first = if n == 0 { FULL } else { damage };
+                assert_eq!(presented.borrow().rects(), [first]);
+            }
+        }
+    }
+
+    /// Two buffers, one pixel each frame: the redraw doesn't grow frame after frame.
+    #[test]
+    fn the_redraw_region_stays_small() {
+        let (mut surface, _) = surface(2);
+        for _ in 0..2 {
+            surface.begin().unwrap().present(Region::ALL).unwrap();
+        }
+        for x in [0, 2, 0, 2] {
+            let frame = surface.begin().unwrap();
+            frame.present(Rect::new(x, 0, 1, 1)).unwrap();
+        }
+        let frame = surface.begin().unwrap();
+        assert_eq!(
+            frame.redraw(Rect::new(0, 2, 1, 1)).rects(),
+            [Rect::new(2, 0, 1, 1), Rect::new(0, 2, 1, 1)],
+            "the previous frame and this one"
+        );
+    }
+
     #[test]
     fn a_failed_resize_leaves_no_buffer() {
-        let mut surface = surface();
-        surface.begin(None).unwrap().present().unwrap();
+        let (mut surface, _) = surface(1);
+        surface.begin().unwrap().present(Region::ALL).unwrap();
         assert!(surface.resize(13, 3).is_err());
         assert!(
-            matches!(surface.begin(None), Err(Error::NotSized)),
+            matches!(surface.begin(), Err(Error::NotSized)),
             "the previous buffer is gone"
         );
         surface.resize(4, 3).unwrap();
-        let frame = surface.begin(None).unwrap();
+        let frame = surface.begin().unwrap();
         assert_eq!(frame.age(), 0, "a new buffer, even at the previous size");
         assert_eq!(frame.pixels().len(), 7 * 2 + 4);
     }
 
     #[test]
     fn a_dropped_frame_is_forgotten() {
-        let mut surface = surface();
-        let mut frame = surface.begin(None).unwrap();
+        let (mut surface, _) = surface(1);
+        let mut frame = surface.begin().unwrap();
         frame.pixels_mut().fill(7);
-        frame.present().unwrap();
+        frame.present(Region::ALL).unwrap();
 
-        let mut frame = surface.begin(Some(Rect::new(0, 0, 1, 1))).unwrap();
+        let mut frame = surface.begin().unwrap();
         frame.pixels_mut()[0] = 9;
         drop(frame);
 
-        let frame = surface.begin(Some(Rect::new(1, 1, 1, 1))).unwrap();
+        let frame = surface.begin().unwrap();
         assert_eq!(frame.age(), 0, "it doesn't hold a shown frame");
-        assert_eq!(frame.redraw(), Rect::new(0, 0, 4, 3), "everything");
+        assert_eq!(frame.missed().rects(), [FULL], "everything");
     }
 
     #[test]
     fn a_frame_dropped_unwritten_keeps_its_buffer() {
-        let mut surface = surface();
-        surface.begin(None).unwrap().present().unwrap();
-        drop(surface.begin(None).unwrap());
-        assert_eq!(surface.begin(None).unwrap().age(), 1);
+        let (mut surface, _) = surface(1);
+        surface.begin().unwrap().present(Region::ALL).unwrap();
+        drop(surface.begin().unwrap());
+        assert_eq!(surface.begin().unwrap().age(), 1);
     }
 
     #[test]
     fn a_rectangle_past_the_end_covers_the_rest() {
-        let full = Rect::new(0, 0, 4, 3);
         let rest = Rect::new(1, 1, u32::MAX, u32::MAX);
-        assert_eq!(rest.intersect(full), Rect::new(1, 1, 3, 2));
+        assert_eq!(rest.intersect(FULL), Rect::new(1, 1, 3, 2));
     }
 }

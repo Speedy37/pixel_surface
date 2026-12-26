@@ -18,7 +18,7 @@ use objc2_io_surface::{
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
 
-use crate::{Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Result};
+use crate::{Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Region, Result};
 
 /// `'BGRA'`
 const PIXEL_FORMAT_BGRA: i32 = i32::from_be_bytes(*b"BGRA");
@@ -155,7 +155,7 @@ impl Backend for AppleBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         let free = |buffers: &[Buffer], shown| {
             (0..buffers.len()).find(|&i| Some(i) != shown && !buffers[i].surface.is_in_use())
         };
@@ -205,7 +205,7 @@ impl Backend for AppleBackend {
         })
     }
 
-    fn present(&mut self, index: u8, _damage: Rect) -> Result<()> {
+    fn present(&mut self, index: u8, _damage: Region) -> Result<()> {
         let buffer = &mut self.buffers[index as usize];
         buffer.unlock();
         let contents: &AnyObject = buffer.surface.as_ref();

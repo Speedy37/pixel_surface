@@ -18,7 +18,8 @@ use wayland_client::{
 };
 
 use crate::{
-    Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Rect, Result, shm::SharedMemory,
+    Acquired, Alpha, Backend, Contents, Error, Format, MAX_BUFFERS, Region, Result,
+    shm::SharedMemory,
 };
 
 struct State;
@@ -172,7 +173,7 @@ impl Backend for WaylandBackend {
         Ok(())
     }
 
-    fn acquire(&mut self, _damage: Rect) -> Result<Acquired> {
+    fn acquire(&mut self) -> Result<Acquired> {
         self.poll_releases()?;
         let mut contents = Contents::History;
         let index = loop {
@@ -201,17 +202,19 @@ impl Backend for WaylandBackend {
         })
     }
 
-    fn present(&mut self, index: u8, damage: Rect) -> Result<()> {
+    fn present(&mut self, index: u8, damage: Region) -> Result<()> {
         let buffer = &self.buffers[index as usize];
         buffer.busy.store(true, Ordering::Release);
         self.surface.attach(Some(&buffer.buffer), 0, 0);
         if self.surface.version() >= 4 {
-            self.surface.damage_buffer(
-                damage.x as i32,
-                damage.y as i32,
-                damage.width as i32,
-                damage.height as i32,
-            );
+            for rect in damage {
+                self.surface.damage_buffer(
+                    rect.x as i32,
+                    rect.y as i32,
+                    rect.width as i32,
+                    rect.height as i32,
+                );
+            }
         } else {
             // The surface coordinates depend on the buffer scale and transform, unknown here.
             self.surface.damage(0, 0, i32::MAX, i32::MAX);
