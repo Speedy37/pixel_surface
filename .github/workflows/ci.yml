@@ -47,6 +47,7 @@ jobs:
       - run: cargo clippy --all-targets -- -Dwarnings
       - name: Clippy for the other targets
         run: cargo clippy --lib $(printf -- '--target %s ' $TARGETS) -- -Dwarnings
+      - run: cargo clippy --example android_window_test --target aarch64-linux-android -- -Dwarnings
       - run: cargo doc --no-deps
 
   linux:
@@ -119,6 +120,41 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: window-images-${{ matrix.os }}
+          path: target/window-images
+          if-no-files-found: warn
+          retention-days: 14
+
+  # API 28 is the last one without `ASurfaceControl`.
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 35]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      PIXEL_SURFACE_TEST_IMAGES: target/window-images
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-linux-android
+      - name: Allow the emulator to use KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: Install the emulator
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            emulator "system-images;android-${{ matrix.api }};default;x86_64" </dev/null >/dev/null
+      - run: scripts/android_window_test.py --emulator ${{ matrix.api }}
+      - name: Keep the images of the windows
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-images-android-${{ matrix.api }}
           path: target/window-images
           if-no-files-found: warn
           retention-days: 14

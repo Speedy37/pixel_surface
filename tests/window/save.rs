@@ -1,10 +1,13 @@
-//! Writes the images to `PIXEL_SURFACE_TEST_IMAGES`, a folder, for people to look at.
+//! Writes the images to `PIXEL_SURFACE_TEST_IMAGES`, a folder, for people to look at. On Android,
+//! the computer does.
 
+#[cfg(not(target_os = "android"))]
 use std::{env, fs, path::PathBuf};
 
 use crate::script::Color;
 
 /// The path of an image, when they are asked for.
+#[cfg(not(target_os = "android"))]
 pub fn path(name: &str, extension: &str) -> Option<PathBuf> {
     let dir = PathBuf::from(env::var_os("PIXEL_SURFACE_TEST_IMAGES")?);
     fs::create_dir_all(&dir).unwrap();
@@ -13,6 +16,7 @@ pub fn path(name: &str, extension: &str) -> Option<PathBuf> {
 
 /// As BMP, which needs no compression.
 pub fn save(name: &str, width: u32, height: u32, pixels: &[Color]) {
+    #[cfg(not(target_os = "android"))]
     let Some(path) = path(name, "bmp") else {
         return;
     };
@@ -26,5 +30,11 @@ pub fn save(name: &str, width: u32, height: u32, pixels: &[Color]) {
     file.extend([1, 0, 32, 0]); // planes, bits per pixel
     file.extend([0; 24]);
     file.extend(pixels.iter().flat_map(|&[r, g, b]| [b, g, r, 0xff]));
+    #[cfg(not(target_os = "android"))]
     fs::write(path, file).unwrap();
+    #[cfg(target_os = "android")]
+    crate::capture::host::send(
+        &format!("save {}.bmp {size}", name.replace(' ', "-")),
+        &file,
+    );
 }

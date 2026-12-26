@@ -93,6 +93,15 @@ winit = "0.30"
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = "0.13"
 
+[target.'cfg(target_os = "android")'.dev-dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+# The window test as an Android app, empty elsewhere: only an example can be a `cdylib`.
+[[example]]
+name = "android_window_test"
+path = "tests/window/android.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "window"
 harness = false

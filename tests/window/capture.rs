@@ -5,7 +5,7 @@ use winit::window::Window;
 use crate::script::Color;
 
 /// `None` where it can't be known.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 pub fn capture(_: &Window, _: u32, _: u32) -> Option<Vec<Color>> {
     None
 }
@@ -32,6 +32,52 @@ pub fn screenshot(window: &Window, path: &std::path::Path) {
 pub use linux::capture;
 #[cfg(windows)]
 pub use win32::capture;
+
+/// The computer captures the screen, that the window covers.
+#[cfg(target_os = "android")]
+#[expect(clippy::unnecessary_wraps, reason = "Not known on other systems")]
+pub fn capture(_: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
+    host::send(&format!("capture {width} {height}"), &[]);
+    let mut pixels = vec![0; width as usize * height as usize * 3];
+    host::receive(&mut pixels);
+    Some(pixels.as_chunks::<3>().0.to_vec())
+}
+
+/// The computer that runs the test, connected by `adb forward`.
+#[cfg(target_os = "android")]
+pub mod host {
+    use std::{
+        io::{Read as _, Write as _},
+        os::{
+            android::net::SocketAddrExt as _,
+            unix::net::{SocketAddr, UnixListener, UnixStream},
+        },
+        sync::OnceLock,
+    };
+
+    static HOST: OnceLock<UnixStream> = OnceLock::new();
+
+    /// Wait for the computer, which sends the API level, and 1 for a transparent window.
+    pub fn connect() -> [u8; 2] {
+        let address = SocketAddr::from_abstract_name("pixel_surface_test").unwrap();
+        let (stream, _) = UnixListener::bind_addr(&address).unwrap().accept().unwrap();
+        HOST.set(stream).unwrap();
+        send("connected", &[]);
+        let mut options = [0; 2];
+        receive(&mut options);
+        options
+    }
+
+    pub fn send(line: &str, data: &[u8]) {
+        let mut stream = HOST.get().unwrap();
+        stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+        stream.write_all(data).unwrap();
+    }
+
+    pub fn receive(data: &mut [u8]) {
+        HOST.get().unwrap().read_exact(data).unwrap();
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {

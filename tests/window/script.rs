@@ -236,8 +236,8 @@ impl Test {
     }
 }
 
-pub fn run(platform: &str) {
-    let mut event_loop = EventLoop::new().unwrap();
+/// `stretched` when a surface smaller than the window fills it.
+pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
     let transparent = platform == "native-transparent";
     let alpha = if transparent {
         Alpha::Premultiplied
@@ -310,8 +310,6 @@ pub fn run(platform: &str) {
     }
     test.check("frames after dropped ones");
 
-    // Windows.UI.Composition fills the window with a surface of another size.
-    let stretched = cfg!(windows) && transparent;
     for i in 0..40 {
         test.resize(width - i * 3, height - i * 2);
         test.show(Region::ALL);
