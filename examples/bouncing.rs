@@ -1,6 +1,6 @@
 //! A square bouncing over a gradient, redrawing only where it moved.
 //!
-//! `cargo run -p pixel_surface --example bouncing -- [frames]` exits after `frames` frames when given.
+//! `cargo run --example bouncing -- [frames]` exits after `frames` frames when given.
 
 #![expect(clippy::print_stdout, reason = "An example")]
 

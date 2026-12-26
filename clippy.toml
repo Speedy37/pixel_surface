@@ -10,3 +10,5 @@ disallowed-methods = [
 
 # Poisoned by a panic: the drawing code of the user can run while one is locked.
 disallowed-types = ["std::sync::Mutex", "std::sync::RwLock", "std::sync::Condvar"]
+
+doc-valid-idents = ["WinRT", ".."]

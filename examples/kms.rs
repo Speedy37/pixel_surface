@@ -1,7 +1,7 @@
 //! A square bouncing on the whole screen, without a display server.
 //!
 //! Run it from a text console (not under X11 or Wayland), as a user allowed to set the mode:
-//! `cargo run -p pixel_surface --example kms -- [device] [frames]`, `/dev/dri/card0` and 600 frames by
+//! `cargo run --example kms -- [device] [frames]`, `/dev/dri/card0` and 600 frames by
 //! default. The console comes back on exit.
 
 #![expect(clippy::print_stdout, reason = "An example")]

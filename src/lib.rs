@@ -7,17 +7,28 @@
 //! The buffer of a frame may hold an older one than the last shown. The surface keeps the damage of
 //! the last frames, and [`Frame::redraw`] adds to that of the new one what the buffer missed.
 //!
-//! | Platform | Modern path | Fallback |
+//! | Platform | How the frame is shown | Copied |
 //! |---|---|---|
-//! | Wayland | `wl_shm` memfd buffers, `damage_buffer` | `damage` on `wl_surface` < 4 |
-//! | X11 | MIT-SHM 1.2 fd segment, `shm::PutImage` | `PutImage` over the wire |
-//! | Win32 | DIB section + `BitBlt` | — |
-//! | WinRT | `CompositionDrawingSurface` with a D3D11 device | WARP device without GPU |
-//! | macOS / iOS | `IOSurface` set as the `CALayer` contents | — |
-//! | Android | `ASurfaceControl` + `AHardwareBuffer` (API 29) | a copy to `ANativeWindow_lock` |
-//! | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS` | legacy flip, `drmModeDirtyFB` |
-//! | Web | `putImageData` of the damage, viewing the memory of the module | a copy with threads |
-//! | Redox | the mapped pixels of the Orbital window | a copy while it resizes |
+//! | X11 | MIT-SHM segment passed by fd | the damage, by the server |
+//! | - without shared memory | `PutImage` over the socket | the damage, to the socket then by the server |
+//! | Wayland | `wl_shm` buffers, `damage_buffer` | zero-copy |
+//! | - `wl_surface` before v4 | the same buffers, but `damage` of the whole surface: the compositor is not told what changed | zero-copy |
+//! | Win32 | DIB section, `BitBlt` | the damage |
+//! | Win32 transparent, WinRT | `CompositionDrawingSurface`, `UpdateSubresource` of D3D11 | the damage, to a texture |
+//! | - without GPU | the same, with WARP | the damage, to a texture |
+//! | macOS | `IOSurface` as the contents of a `CALayer` | zero-copy |
+//! | iOS | as macOS | zero-copy |
+//! | Android | `ASurfaceControl` + `AHardwareBuffer` | zero-copy |
+//! | - before Android 10 | `ANativeWindow_lock` | the damage, or more if the system asks |
+//! | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | zero-copy |
+//! | - without atomic KMS | legacy page flip, or `drmModeDirtyFB` when the driver can't flip | zero-copy |
+//! | Web | `putImageData`, viewing the wasm memory | the damage, to the canvas |
+//! | - with threads | `putImageData` of a JavaScript array | the rows of the damage, then the damage |
+//! | Redox | the mapped pixels of the Orbital window | zero-copy |
+//! | - while the window resizes | a buffer of ours | everything |
+//!
+//! The lines that start with a dash are the fallbacks of the platform above. "Copied" is what moves
+//! between the pixels you draw and those the compositor, or the screen, reads.
 //!
 //! ```no_run
 //! # fn run(window: std::rc::Rc<winit::window::Window>) -> Result<(), pixel_surface::Error> {
