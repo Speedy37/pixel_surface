@@ -124,12 +124,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # API 28 is the last one without `ASurfaceControl`.
+  # API 27 has no `ASurfaceControl`. API 28 neither, but its image needs another license.
   android:
     strategy:
       fail-fast: false
       matrix:
-        api: [28, 35]
+        api: [27, 35]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
@@ -148,7 +148,7 @@ jobs:
       - name: Install the emulator
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            emulator "system-images;android-${{ matrix.api }};default;x86_64" </dev/null >/dev/null
+            emulator "system-images;android-${{ matrix.api }};default;x86_64" </dev/null | tail -20
       - run: scripts/android_window_test.py --emulator ${{ matrix.api }}
       - name: Keep the images of the windows
         if: ${{ !cancelled() }}

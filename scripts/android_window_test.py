@@ -221,6 +221,9 @@ def main():
             passed &= run(adb, level, transparent, folder)
             log = adb.text("logcat", "-d", "-s", "RustStdoutStderr", "RustPanic", "DEBUG")
             print(log, flush=True)
+            if not passed and "GITHUB_ACTIONS" in os.environ:
+                # On the page of the run, where the log needs an account.
+                print("::error::" + log[-3000:].replace("%", "%25").replace("\n", "%0A"))
     except BaseException:
         if emulator:
             print((work / "emulator.log").read_text()[-4000:], flush=True)
