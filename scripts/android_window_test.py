@@ -158,16 +158,27 @@ def run(adb, level, transparent, images):
     adb("logcat", "-c", check=False)
     adb("shell", "am", "force-stop", PACKAGE)
     port = int(adb.text("forward", "tcp:0", "localabstract:pixel_surface_test"))
-    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/android.app.NativeActivity")
+    # Without -W: the app only starts its window once connected.
+    adb("shell", "am", "start", "-n", f"{PACKAGE}/android.app.NativeActivity")
     stream, reader = connect(port, time.monotonic() + 60)
     try:
-        return serve(adb, stream, reader, bytes([level, transparent]), images)
+        passed = serve(adb, stream, reader, bytes([level, transparent]), images)
     except OSError as error:  # closed, or no message for too long
         print(f"lost the app: {error!r}", flush=True)
-        return False
+        passed = False
     finally:
         stream.close()
-        adb("shell", "am", "force-stop", PACKAGE)
+    if not passed and images:
+        images.mkdir(parents=True, exist_ok=True)
+        (images / "whole-screen.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    adb("shell", "am", "force-stop", PACKAGE)
+    return passed
+
+
+def report(error):
+    """Show an error on the page of the CI run, as its log needs an account."""
+    if "GITHUB_ACTIONS" in os.environ:
+        print("::error::" + error[-3000:].replace("%", "%25").replace("\n", "%0A"), flush=True)
 
 
 def serve(adb, stream, reader, options, images):
@@ -221,10 +232,10 @@ def main():
             passed &= run(adb, level, transparent, folder)
             log = adb.text("logcat", "-d", "-s", "RustStdoutStderr", "RustPanic", "DEBUG")
             print(log, flush=True)
-            if not passed and "GITHUB_ACTIONS" in os.environ:
-                # On the page of the run, where the log needs an account.
-                print("::error::" + log[-3000:].replace("%", "%25").replace("\n", "%0A"))
-    except BaseException:
+            if not passed:
+                report(log)
+    except BaseException as error:
+        report(repr(error))
         if emulator:
             print((work / "emulator.log").read_text()[-4000:], flush=True)
         raise
