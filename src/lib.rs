@@ -573,9 +573,14 @@ impl<W> Frame<'_, W> {
         self.height
     }
 
-    /// The distance between two rows, in pixels.
+    /// The distance between two rows, in pixels: see [`Frame::byte_stride`] for bytes.
     pub fn stride(&self) -> u32 {
         self.stride
+    }
+
+    /// The distance between two rows, in bytes: 4 times [`Frame::stride`].
+    pub fn byte_stride(&self) -> u32 {
+        self.stride * 4
     }
 
     pub fn format(&self) -> Format {
@@ -613,6 +618,23 @@ impl<W> Frame<'_, W> {
         self.written = true;
         // SAFETY: see `pixels`, the frame borrowing the surface mutably.
         unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len()) }
+    }
+
+    /// The same memory as [`Frame::pixels`], in bytes: 4 for each pixel, in the order of
+    /// [`Frame::format`], `y * byte_stride + x * 4` being the index of the first one.
+    ///
+    /// The last row ends with its last pixel, without the padding of the others.
+    pub fn bytes(&self) -> &[u8] {
+        let pixels = self.pixels();
+        // SAFETY: the memory of the pixels, borrowed for as long, and any byte is a valid `u8`.
+        unsafe { core::slice::from_raw_parts(pixels.as_ptr().cast(), size_of_val(pixels)) }
+    }
+
+    /// The same memory as [`Frame::pixels_mut`], in bytes: see [`Frame::bytes`].
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        let pixels = self.pixels_mut();
+        // SAFETY: see `bytes`, and any 4 bytes are a valid `u32`.
+        unsafe { core::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast(), size_of_val(pixels)) }
     }
 
     /// Show the frame, `damage` being what changed since the last one shown: [`Region::ALL`] when
@@ -803,6 +825,21 @@ mod tests {
                 row.fill(color);
             }
         }
+    }
+
+    #[test]
+    fn bytes_are_the_pixels() {
+        let (mut surface, _) = surface(1);
+        let mut frame = surface.begin().unwrap().unwrap();
+        assert_eq!(frame.byte_stride(), frame.stride() * 4);
+        // The last row has no padding.
+        assert_eq!(frame.bytes().len(), (2 * 7 + 4) * 4);
+        let (x, y) = (3, 2);
+        let i = y * frame.byte_stride() as usize + x * 4;
+        frame.bytes_mut()[i..i + 4].copy_from_slice(&[3, 2, 1, 4]);
+        let pixel = frame.pixels()[y * frame.stride() as usize + x];
+        assert_eq!(pixel, frame.format().pack(1, 2, 3, 4));
+        assert_eq!(frame.bytes()[i..], [3, 2, 1, 4]);
     }
 
     #[test]

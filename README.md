@@ -56,8 +56,8 @@ frame.present(damage)?;
   `Rgba8`. A pixel is a `u32`: in `Bgra8`, it reads `0xAARRGGBB`.
 - **Stride.** Rows can be padded (`IOSurface`, `AHardwareBuffer`, DRM dumb buffers): `Frame::rows_mut`
   gives those of a rectangle, and `y * stride + x` is the index of a pixel in `Frame::pixels_mut`.
-- **Bytes.** The pixels can be cast to `&mut [u8]` without a copy, for the libraries that want bytes:
-  see the [bytes example](examples/bytes.rs). The stride is then `stride * 4` bytes.
+- **Bytes.** `Frame::bytes_mut` is the same memory as `&mut [u8]`, for the libraries that want bytes,
+  a row starting every `Frame::byte_stride` bytes: see the [bytes example](examples/bytes.rs).
 - **Buffer id and age.** For renderers that cache state per buffer, and can redraw less: `Frame::id`
   identifies the contents of a buffer, and `Frame::age` how many frames old they are.
 - **Zero-filled when new.** A buffer that holds no frame (`age() == 0`: the first frames, after a

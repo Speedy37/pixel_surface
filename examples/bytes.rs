@@ -61,11 +61,8 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let (width, height) = (frame.width() as usize, frame.height() as usize);
-                let (stride, format) = (frame.stride() as usize * 4, frame.format());
-                // The same memory, not a copy. The rows of `rows_mut` can be cast too, to only draw
-                // what changes.
-                let bytes: &mut [u8] = bytemuck::cast_slice_mut(frame.pixels_mut());
-                draw(bytes, width, height, stride, format);
+                let (stride, format) = (frame.byte_stride() as usize, frame.format());
+                draw(frame.bytes_mut(), width, height, stride, format);
                 frame.present(Region::ALL).unwrap();
             }
             _ => {}
