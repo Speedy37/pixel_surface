@@ -377,6 +377,14 @@ impl Backend for ControlBackend {
                 format!("status {status}"),
             ));
         }
+        if damage.is_empty() {
+            // The buffer shown has the same pixels. Android 15 rejects a transaction with an empty
+            // damage, without ever calling `on_complete`.
+            // SAFETY: the unlock returns a fence we own, -1 for none.
+            let fence = (fence >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fence) });
+            self.buffers[index].1 = BufferState::Free(fence);
+            return Ok(());
+        }
         self.buffers[index].1 = BufferState::Shown;
         let replaced = self.shown.replace(index);
         let completion = Box::new(Completion {
@@ -386,7 +394,7 @@ impl Backend for ControlBackend {
             generation: self.generation,
             replaced,
         });
-        let mut rects: Vec<ARect> = damage
+        let rects: Vec<ARect> = damage
             .into_iter()
             .map(|rect| ARect {
                 left: rect.x as i32,
@@ -395,15 +403,6 @@ impl Backend for ControlBackend {
                 bottom: rect.bottom() as i32,
             })
             .collect();
-        if rects.is_empty() {
-            // An empty rectangle, as no rectangle means everything.
-            rects.push(ARect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            });
-        }
         // SAFETY: the transaction takes the fence, and calls `on_complete` once with its context.
         unsafe {
             let transaction = (self.api.transaction_create)();
