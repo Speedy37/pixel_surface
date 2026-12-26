@@ -33,7 +33,10 @@ impl ApplicationHandler for App {
                 .create_window(Window::default_attributes().with_title("pixel_surface"))
                 .unwrap(),
         );
-        let surface = Surface::new(window.clone(), Alpha::Opaque).unwrap();
+        let mut surface = Surface::new(window.clone(), Alpha::Opaque).unwrap();
+        // A redraw can come before the first `Resized`.
+        let size = window.inner_size();
+        surface.resize(size.width, size.height).unwrap();
         self.state = Some((window, surface));
     }
 
