@@ -410,8 +410,8 @@ pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
         image: Image::new(0, 0, [0; 3]),
         random: Random(1),
         // The GPU that stretches also mixes a trace of the next pixel, even at the same size.
-        // Twice, across and down, at the corners.
-        tolerance: if stretched { 2 } else { 0 },
+        // At most 1/256 of it, across then down, and the rounding.
+        tolerance: if stretched { 3 } else { 0 },
         frames: 0,
     };
 
