@@ -33,16 +33,16 @@ tiny-xlib = { version = "0.2", default-features = false, optional = true }
 as-raw-xcb-connection = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-drm = { version = "0.14", optional = true }
+drm = { version = "0.15", optional = true }
 drm-ffi = { version = "0.9", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
 ] }
-windows-numerics = "0.3"
-windows = { version = "0.62", features = [
+windows-numerics = "0.101"
+windows = { version = "0.101", features = [
     "Foundation",
     "Foundation_Numerics",
     "Graphics",
@@ -81,7 +81,7 @@ web-sys = { version = "0.3", features = [
 ] }
 
 [target.'cfg(target_os = "redox")'.dependencies]
-syscall = { package = "redox_syscall", version = "0.5" }
+syscall = { package = "redox_syscall", version = "0.10" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"

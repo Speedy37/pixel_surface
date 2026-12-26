@@ -147,7 +147,7 @@ impl CompositionBackend {
             .CreateSpriteVisual()
             .map_err(win_err("CreateSpriteVisual"))?;
         visual
-            .SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })
+            .SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })
             .map_err(win_err("SetRelativeSizeAdjustment"))?;
         Ok(visual)
     }
