@@ -79,7 +79,7 @@ jobs:
             cargo test --lib --no-default-features --features "$features"
           done
 
-  # Draws in a real window too, but does not look at what it shows.
+  # Draws in real windows too, but nothing looks at what macOS shows.
   native:
     strategy:
       fail-fast: false
@@ -99,3 +99,6 @@ jobs:
       - run: cargo test
         env:
           PIXEL_SURFACE_WINDOW_TEST: native
+      - run: cargo test --test window
+        env:
+          PIXEL_SURFACE_WINDOW_TEST: native-transparent

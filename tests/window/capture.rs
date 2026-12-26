@@ -5,13 +5,15 @@ use winit::window::Window;
 use crate::script::Color;
 
 /// `None` where it can't be known.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn capture(_: &Window, _: u32, _: u32) -> Option<Vec<Color>> {
     None
 }
 
 #[cfg(target_os = "linux")]
 pub use linux::capture;
+#[cfg(windows)]
+pub use win32::capture;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -75,5 +77,74 @@ mod linux {
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "png.py: {error}");
         output.stdout.as_chunks::<3>().0.to_vec()
+    }
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "GDI")]
+mod win32 {
+    use std::ptr::null_mut;
+
+    use pixel_surface::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
+            CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
+            ReleaseDC, SRCCOPY, SelectObject,
+        },
+    };
+
+    use super::{Color, Window};
+
+    /// Read from the screen, so composed by DWM: the DC of the window lacks what
+    /// `Windows.UI.Composition` shows.
+    pub fn capture(window: &Window, width: u32, height: u32) -> Option<Vec<Color>> {
+        let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
+            return None;
+        };
+        let (w, h) = (width as i32, height as i32);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top row first
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![[0_u8; 4]; width as usize * height as usize];
+        // SAFETY: the window lives, `pixels` holds `height` rows of `width` 32 bits pixels, and the
+        // bitmap is no longer selected when read.
+        let (copied, rows) = unsafe {
+            let mut origin = POINT { x: 0, y: 0 };
+            let found = ClientToScreen(handle.hwnd.get() as HWND, &mut origin);
+            assert_ne!(found, 0, "ClientToScreen");
+            let screen = GetDC(null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            let default_bitmap = SelectObject(dc, bitmap);
+            let copied = BitBlt(dc, 0, 0, w, h, screen, origin.x, origin.y, SRCCOPY);
+            SelectObject(dc, default_bitmap);
+            let rows = GetDIBits(
+                dc,
+                bitmap,
+                0,
+                height,
+                pixels.as_mut_ptr().cast(),
+                &mut info.clone(),
+                DIB_RGB_COLORS,
+            );
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), screen);
+            (copied, rows)
+        };
+        assert_ne!(copied, 0, "BitBlt from the screen");
+        assert_eq!(rows, h, "GetDIBits");
+        Some(pixels.iter().map(|&[b, g, r, _]| [r, g, b]).collect())
     }
 }

@@ -17,6 +17,12 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[cfg(windows)]
+use winit::{
+    dpi::PhysicalPosition,
+    window::{WindowAttributes, WindowLevel},
+};
+
 use crate::capture;
 
 pub type Color = [u8; 3];
@@ -69,8 +75,8 @@ impl Random {
     }
 }
 
-#[derive(Default)]
 struct App {
+    transparent: bool,
     window: Option<Rc<Window>>,
 }
 
@@ -79,11 +85,28 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes()
             .with_title("pixel_surface test")
             .with_decorations(false)
+            .with_transparent(self.transparent)
             .with_inner_size(PhysicalSize::new(400, 300));
+        #[cfg(windows)]
+        let attributes = on_screen(attributes, self.transparent);
         self.window = Some(Rc::new(event_loop.create_window(attributes).unwrap()));
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+}
+
+/// The capture reads the screen: nothing may cover the window, nor its corners and borders.
+#[cfg(windows)]
+fn on_screen(attributes: WindowAttributes, transparent: bool) -> WindowAttributes {
+    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows as _};
+
+    attributes
+        .with_position(PhysicalPosition::new(50, 50))
+        .with_window_level(WindowLevel::AlwaysOnTop)
+        .with_undecorated_shadow(false)
+        .with_border_color(None)
+        .with_corner_preference(CornerPreference::DoNotRound)
+        .with_no_redirection_bitmap(transparent)
 }
 
 struct Test {
@@ -145,23 +168,34 @@ impl Test {
         self.image = Image::new(width, height, self.random.color());
     }
 
-    /// The server shows the image, soon: it may still have requests to process.
     fn check(&mut self, step: &str) {
+        let compared = self.compare(step);
+        println!(
+            "{step}: {}",
+            if compared {
+                "ok"
+            } else {
+                "done, image not compared"
+            }
+        );
+    }
+
+    /// The server shows the image, soon: it may still have requests to process.
+    /// `false` when what it shows can't be known.
+    fn compare(&mut self, step: &str) -> bool {
         let Image { width, height, .. } = self.image;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             self.pump();
             let Some(shown) = capture::capture(&self.window, width, height) else {
-                println!("{step}: done, image not compared");
-                return;
+                return false;
             };
             assert_eq!(shown.len(), self.image.pixels.len(), "size of the capture");
             let mut wrong = (0..)
                 .zip(shown.iter().zip(&self.image.pixels))
                 .filter(|(_, (shown, expected))| shown != expected);
             let Some((i, (shown, expected))) = wrong.next() else {
-                println!("{step}: ok");
-                return;
+                return true;
             };
             assert!(
                 Instant::now() < deadline,
@@ -177,7 +211,16 @@ impl Test {
 
 pub fn run(platform: &str) {
     let mut event_loop = EventLoop::new().unwrap();
-    let mut app = App::default();
+    let transparent = platform == "native-transparent";
+    let alpha = if transparent {
+        Alpha::Premultiplied
+    } else {
+        Alpha::Opaque
+    };
+    let mut app = App {
+        transparent,
+        window: None,
+    };
     // Until the server gave the window its size, and shows it.
     let start = Instant::now();
     while app.window.is_none() || start.elapsed() < Duration::from_millis(500) {
@@ -196,12 +239,14 @@ pub fn run(platform: &str) {
     match platform {
         "wayland" => assert!(is_wayland, "not a Wayland window"),
         "x11" => assert!(is_x11, "not an X11 window"),
-        "native" => assert!(!is_wayland && !is_x11, "x11 or wayland must be asked for"),
+        "native" | "native-transparent" => {
+            assert!(!is_wayland && !is_x11, "x11 or wayland must be asked for");
+        }
         _ => panic!("unknown platform {platform}"),
     }
 
     let PhysicalSize { width, height } = window.inner_size();
-    let surface = Surface::new(window.clone(), Alpha::Opaque).unwrap();
+    let surface = Surface::new(window.clone(), alpha).unwrap();
     println!("{width}x{height}, {surface:?}");
     let mut test = Test {
         event_loop,
@@ -216,28 +261,44 @@ pub fn run(platform: &str) {
     test.show(Region::ALL);
     test.check("first frame");
 
-    for _ in 0..200 {
+    for i in 0..200 {
         let damage = test.change();
         test.show(damage);
+        // A later frame may cover a mistake, but a capture takes time on Wayland.
+        if i < 30 || i % 20 == 0 {
+            test.compare(&format!("partial frame {i}"));
+        }
     }
     test.check("partial frames");
 
-    for _ in 0..20 {
+    for i in 0..20 {
         if let Some(mut frame) = test.surface().begin().unwrap() {
             frame.pixels_mut().fill(0xffff_ffff);
         }
         let damage = test.change();
         test.show(damage);
+        if i % 4 == 0 {
+            test.compare(&format!("after dropped frame {i}"));
+        }
     }
     test.check("frames after dropped ones");
 
+    // Windows.UI.Composition fills the window with a surface of another size.
+    let stretched = cfg!(windows) && transparent;
     for i in 0..40 {
         test.resize(width - i * 3, height - i * 2);
         test.show(Region::ALL);
         let damage = test.change();
         test.show(damage);
+        if i % 8 == 0 && !stretched {
+            test.compare(&format!("smaller surface {i}"));
+        }
     }
-    test.check("smaller surface");
+    if stretched {
+        println!("smaller surface: done, image not compared");
+    } else {
+        test.check("smaller surface");
+    }
 
     test.surface().resize(0, 0).unwrap();
     assert!(test.surface().begin().unwrap().is_none(), "empty surface");
@@ -249,7 +310,7 @@ pub fn run(platform: &str) {
 
     for _ in 0..20 {
         test.surface = None;
-        test.surface = Some(Surface::new(test.window.clone(), Alpha::Opaque).unwrap());
+        test.surface = Some(Surface::new(test.window.clone(), alpha).unwrap());
         test.resize(width, height);
         test.show(Region::ALL);
         let damage = test.change();

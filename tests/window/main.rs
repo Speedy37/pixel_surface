@@ -1,8 +1,9 @@
 //! Draws in a real window, and compares what the display server shows to the expected image.
 //!
 //! Only runs when `PIXEL_SURFACE_WINDOW_TEST` tells on what, as it needs a display: `x11`, `wayland`
-//! (Weston with its kiosk shell and `--debug`, for the screenshots), or `native` on other platforms,
-//! where the image is not compared. `scripts/window-tests.sh` starts the servers.
+//! (Weston with its kiosk shell and `--debug`, for the screenshots), or on other platforms `native`
+//! and, for a transparent window, `native-transparent`. The image is not compared on macOS.
+//! `scripts/window-tests.sh` starts the servers.
 
 #![expect(clippy::print_stdout, reason = "A test without harness")]
 
