@@ -12,6 +12,7 @@ use std::{
     io,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     ptr::NonNull,
+    time::{Duration, Instant},
 };
 
 use drm::{
@@ -24,7 +25,8 @@ use drm::{
     },
 };
 use rustix::{
-    event::{PollFd, PollFlags},
+    event::{PollFd, PollFlags, Timespec},
+    io::Errno,
     mm::{MapFlags, ProtFlags},
 };
 
@@ -64,6 +66,24 @@ fn drm_err(call: &'static str) -> impl FnOnce(io::Error) -> Error {
 mod libc_errno {
     pub const EPERM: i32 = rustix::io::Errno::PERM.raw_os_error();
     pub const EACCES: i32 = rustix::io::Errno::ACCESS.raw_os_error();
+}
+
+/// Wait for `fd` to have something to read, `false` when it still doesn't after `timeout`.
+fn wait_readable(fd: impl AsFd, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left = Timespec {
+            tv_sec: left.as_secs() as i64,
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        match rustix::event::poll(&mut [PollFd::new(&fd, PollFlags::IN)], Some(&left)) {
+            Ok(ready) => return ready > 0,
+            // A signal: wait for the time left.
+            Err(Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// A dumb buffer registered as a framebuffer, mapped in memory.
@@ -261,16 +281,15 @@ impl KmsBackend {
     /// Wait for the queued flip, if any, to be on screen.
     fn wait_flip(&mut self) {
         while self.screen.queued.is_some() {
-            let mut fds = [PollFd::new(&self.card, PollFlags::IN)];
             // A flip happens within a refresh: a second without one means the device is gone.
-            let timeout = rustix::event::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            };
-            let ready = rustix::event::poll(&mut fds, Some(&timeout));
-            let events = match ready {
-                Ok(0) | Err(_) => None,
-                Ok(_) => self.card.receive_events().ok(),
+            let events = if wait_readable(&self.card, Duration::from_secs(1)) {
+                match self.card.receive_events() {
+                    // A signal, not a failure of the device.
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    events => events.ok(),
+                }
+            } else {
+                None
             };
             let Some(events) = events else {
                 // The flip is lost: consider it done.
@@ -642,5 +661,48 @@ mod tests {
         };
         screen.flipped();
         assert_eq!(screen.shown, Some(0));
+    }
+
+    unsafe extern "C" {
+        fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+        fn pthread_self() -> usize;
+        fn pthread_kill(thread: usize, signum: i32) -> i32;
+    }
+
+    extern "C" fn ignore(_: i32) {}
+
+    #[test]
+    fn a_signal_does_not_end_the_wait() {
+        use std::{io::Write as _, os::unix::net::UnixStream, sync::mpsc, thread};
+
+        // `SIGUSR1`, on every architecture but MIPS.
+        let sigusr1 = 10;
+        // SAFETY: a handler that does nothing, for a signal the tests don't use elsewhere.
+        unsafe { signal(sigusr1, ignore) };
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        let (send_id, id) = mpsc::channel();
+        let waiter = thread::Builder::new()
+            .name("waiter".to_owned())
+            .spawn(move || {
+                // SAFETY: no precondition.
+                send_id.send(unsafe { pthread_self() }).unwrap();
+                wait_readable(&reader, Duration::from_secs(10))
+            })
+            .unwrap();
+        let id = id.recv().unwrap();
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            // SAFETY: the thread is not joined yet, so its id is valid.
+            unsafe { pthread_kill(id, sigusr1) };
+        }
+        assert!(!waiter.is_finished(), "ended by a signal");
+        writer.write_all(b"flip").unwrap();
+        assert!(waiter.join().unwrap(), "readable");
+    }
+
+    #[test]
+    fn the_wait_times_out() {
+        let (reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(!wait_readable(&reader, Duration::from_millis(10)));
     }
 }
