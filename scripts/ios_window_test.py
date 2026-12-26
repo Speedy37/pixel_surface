@@ -94,7 +94,7 @@ class Screen:
             ["xcrun", "simctl", "io", self.simulator, "screenshot", "--type=png"]
             + ["--mask=ignored", self.file],
             check=True,
-            timeout=60,
+            timeout=100,
             stderr=subprocess.DEVNULL,
         )
         if not self.described:
@@ -104,6 +104,26 @@ class Screen:
         command = ["sips", "--matchTo", SRGB, self.file]
         subprocess.run(command, check=True, timeout=60, stdout=subprocess.DEVNULL)
         return self.file.read_bytes()
+
+
+def settle(screen):
+    """Wait for the simulator to be done with its first start: it can be too busy to answer."""
+    start = time.monotonic()
+    quick = 0
+    while quick < 3:
+        before = time.monotonic()
+        try:
+            screen.capture()
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            print(f"no screenshot: {error!r}", flush=True)
+        else:
+            quick = quick + 1 if time.monotonic() - before < 5 else 0
+        now = time.monotonic()
+        print(f"tried a screenshot: {now - before:.1f} s, {now - start:.0f} s after the start", flush=True)
+        if now - start > 480:
+            print("the simulator is still slow, trying anyway", flush=True)
+            return
+        time.sleep(2)
 
 
 def run(simulator, screen, transparent, images):
@@ -177,6 +197,7 @@ def main():
             simctl("bootstatus", simulator, "-b", timeout=600)
             simctl("install", simulator, app)
             screen = Screen(simulator, work)
+            settle(screen)
             passed = True
             for name, transparent in (("opaque", 0), ("transparent", 1)):
                 print(f"== {name}", flush=True)
