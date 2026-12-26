@@ -34,8 +34,8 @@ frame.present(damage)?;
 
 - [bouncing](examples/bouncing.rs), `cargo run --example bouncing` — a square bouncing in a winit
   window, redrawing only where it moved.
-- [kms](examples/kms.rs), `cargo run --example kms -- /dev/dri/card0` — the same on the whole screen,
-  from a text console.
+- [kms](examples/kms.rs), `cargo run --features kms --example kms -- /dev/dri/card0` — the same on the
+  whole screen, from a text console.
 - [bytes](examples/bytes.rs), `cargo run --example bytes` — a gradient drawn as `&mut [u8]`, for the
   libraries that don't take `u32` pixels.
 
@@ -111,11 +111,12 @@ the expected image. Blending with what is behind a transparent window is only co
 
 - **Transparency**: on X11 the window needs a 32 bits visual. On the web and Redox, only opaque
   surfaces are supported.
-- **KMS**: `Surface::from_drm` takes an open DRM device, `/dev/dri/card0` for example, and covers
-  its first connected screen at the preferred mode, given by `Surface::native_size`. The process must
-  be allowed to set the mode: run it from a text console, as root or with the device opened through
-  logind or seatd. When another virtual terminal takes the screen, presenting returns
-  `Error::Unavailable`; present again once it is back. The screen gets back what it showed when the surface is dropped.
+- **KMS**, with the `kms` feature: `Surface::from_drm` takes an open DRM device, `/dev/dri/card0`
+  for example, and covers its first connected screen at the preferred mode, given by
+  `Surface::native_size`. The process must be allowed to set the mode: run it from a text console,
+  as root or with the device opened through logind or seatd. When another virtual terminal takes the
+  screen, presenting returns `Error::Unavailable`; present again once it is back. The screen gets
+  back what it showed when the surface is dropped.
 - **macOS and iOS**: create the surface on the main thread.
 - **Lost frames**: a frame that fails to present makes the next one redraw everything. One dropped
   instead of presented is canceled: its damage belongs to the next one.
@@ -163,7 +164,7 @@ In short:
 | `wayland-dlopen` | yes | load `libwayland-client` at runtime, instead of linking it |
 | `x11` | yes | X11 on Linux and the BSDs |
 | `x11-dlopen` | yes | load `libxcb`, `libX11` and `libX11-xcb` at runtime, instead of linking them |
-| `kms` | yes | screens without display server on Linux |
+| `kms` | no | screens without display server on Linux |
 
 Needs Rust 1.95 or later.
 

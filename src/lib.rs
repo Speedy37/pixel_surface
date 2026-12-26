@@ -389,6 +389,7 @@ impl<W: HasWindowHandle + HasDisplayHandle> Surface<W> {
 impl Surface<()> {
     /// A surface covering the first connected screen of a DRM device, `/dev/dri/card0` for example,
     /// without a display server. Its size is [`Surface::native_size`].
+    /// Needs the `kms` feature.
     ///
     /// The process must be allowed to set the mode: no display server runs on the device, and the
     /// process has the right to (root, or the device opened through logind or seatd). The screen

@@ -44,12 +44,12 @@ jobs:
           rustup default stable
           rustup target add $TARGETS
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -Dwarnings
+      - run: cargo clippy --all-targets --all-features -- -Dwarnings
       - name: Clippy for the other targets
-        run: cargo clippy --lib $(printf -- '--target %s ' $TARGETS) -- -Dwarnings
+        run: cargo clippy --lib --all-features $(printf -- '--target %s ' $TARGETS) -- -Dwarnings
       - run: cargo clippy --example android_window_test --target aarch64-linux-android -- -Dwarnings
       - run: cargo clippy --example ios_window_test --target aarch64-apple-ios -- -Dwarnings
-      - run: cargo doc --no-deps
+      - run: cargo doc --no-deps --all-features
 
   # The `rust-version` of Cargo.toml.
   msrv:
@@ -65,9 +65,9 @@ jobs:
           rustup toolchain install "$version" --profile minimal
           rustup default "$version"
           rustup target add $TARGETS
-      - run: cargo check --all-targets
+      - run: cargo check --all-targets --all-features
       - name: Check the other targets
-        run: cargo check --lib $(printf -- '--target %s ' $TARGETS)
+        run: cargo check --lib --all-features $(printf -- '--target %s ' $TARGETS)
 
   linux:
     runs-on: ubuntu-26.04
@@ -89,7 +89,7 @@ jobs:
             xvfb x11-xkb-utils weston \
             pkgconf libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libxcursor1 libxi6 libxkbcommon0 libxkbcommon-x11-0
-      - run: cargo test
+      - run: cargo test --all-features
       - run: scripts/window-tests.sh x11
       - run: scripts/window-tests.sh x11-wire
       - run: scripts/window-tests.sh wayland
