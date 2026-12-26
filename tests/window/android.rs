@@ -26,6 +26,11 @@ mod app {
     #[unsafe(no_mangle)]
     fn android_main(app: AndroidApp) {
         let [api_level, transparent] = host::connect();
+        let log = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log(info);
+            host::send("failed", &[]);
+        }));
         let event_loop = EventLoop::builder().with_android_app(app).build().unwrap();
         let platform = if transparent == 0 {
             "native"
@@ -34,7 +39,6 @@ mod app {
         };
         // Before API 29, the buffers of the window itself are used.
         script::run(platform, event_loop, api_level < 29);
-        // A panic closes the connection instead.
         host::send("passed", &[]);
     }
 }

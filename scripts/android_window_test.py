@@ -112,12 +112,28 @@ def start_emulator(sdk, level, work):
         return subprocess.Popen(command, env=env, stdout=log, stderr=log)
 
 
-def wait_for_boot(adb, emulator):
-    deadline = time.monotonic() + 400
-    while adb.text("shell", "getprop", "sys.boot_completed", check=False) != "1":
+def wait_for(adb, emulator, expected, *command):
+    """Wait for a command of the emulator to print something."""
+    deadline = time.monotonic() + 300
+    while expected not in adb.text("shell", *command, check=False):
         assert emulator.poll() is None, "the emulator stopped"
-        assert time.monotonic() < deadline, "the emulator did not boot"
+        assert time.monotonic() < deadline, f"{command} never printed {expected}"
         time.sleep(2)
+
+
+def wait_for_boot(adb, emulator):
+    booted = ("1", "getprop", "sys.boot_completed")
+    wait_for(adb, emulator, *booted)
+    # Recent versions ignore hw.mainKeys, and draw a handle over the window. Android reads this
+    # property when it starts, so restart it, but not the kernel.
+    adb("root")
+    adb("wait-for-device")
+    adb("shell", "setprop qemu.hw.mainkeys 1; stop; setprop sys.boot_completed 0; start")
+    wait_for(adb, emulator, *booted)
+    # A window has the focus: the home screen is there.
+    wait_for(adb, emulator, "mCurrentFocus=Window{", "dumpsys", "window")
+    # No dialog over the window when something else is slow or crashes.
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
 
 
 def capture(adb, width, height):
