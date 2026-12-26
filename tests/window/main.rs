@@ -1,0 +1,23 @@
+//! Draws in a real window, and compares what the display server shows to the expected image.
+//!
+//! Only runs when `PIXEL_SURFACE_WINDOW_TEST` tells on what, as it needs a display: `x11`, `wayland`
+//! (Weston with its kiosk shell and `--debug`, for the screenshots), or `native` on other platforms,
+//! where the image is not compared. `scripts/window-tests.sh` starts the servers.
+
+#![expect(clippy::print_stdout, reason = "A test without harness")]
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod capture;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod script;
+
+fn main() {
+    let Some(platform) = std::env::var_os("PIXEL_SURFACE_WINDOW_TEST") else {
+        println!("window test skipped: PIXEL_SURFACE_WINDOW_TEST is not set");
+        return;
+    };
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    script::run(platform.to_str().expect("a platform name"));
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    panic!("no window test for {platform:?} on this system");
+}

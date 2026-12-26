@@ -61,7 +61,7 @@ frame.present(damage)?;
 | Platform | How the frame is shown | Fallback | Tested |
 |---|---|---|---|
 | X11 | MIT-SHM segment passed by fd, copied by the server | `PutImage` over the socket | yes |
-| Wayland | `wl_shm` buffers, `damage_buffer` | full damage before `wl_surface` v4 | builds |
+| Wayland | `wl_shm` buffers, `damage_buffer` | full damage before `wl_surface` v4 | yes |
 | Win32 | DIB section, `BitBlt` of the damage | | builds |
 | Win32 transparent, WinRT | `CompositionDrawingSurface`, the damage uploaded with D3D11 | WARP without GPU | builds |
 | macOS, iOS | `IOSurface` as the contents of a `CALayer`, no copy | | builds |
@@ -71,6 +71,9 @@ frame.present(damage)?;
 | Redox | the mapped pixels of the Orbital window | a copy while it resizes | builds |
 
 "Builds" means checked by the compiler and clippy for that target, not run yet: reports are welcome.
+
+`scripts/window-tests.sh` draws in a window under Xvfb and Weston, without showing anything, and
+compares what they display to the expected image.
 
 ## Platform notes
 

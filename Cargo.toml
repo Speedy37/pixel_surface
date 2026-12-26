@@ -90,6 +90,13 @@ libc = "0.2"
 [dev-dependencies]
 winit = "0.30"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = "0.13"
+
+[[test]]
+name = "window"
+harness = false
+
 [[example]]
 name = "kms"
 required-features = ["kms"]

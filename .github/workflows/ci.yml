@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      RUSTDOCFLAGS: -Dwarnings
+      TARGETS: >-
+        x86_64-pc-windows-msvc
+        x86_64-apple-darwin
+        aarch64-apple-ios
+        aarch64-linux-android
+        armv7-linux-androideabi
+        wasm32-unknown-unknown
+        wasm32-wasip1
+        x86_64-unknown-freebsd
+        x86_64-unknown-netbsd
+        x86_64-unknown-redox
+        aarch64-unknown-linux-gnu
+        x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add $TARGETS
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -Dwarnings
+      - name: Clippy for the other targets
+        run: cargo clippy --lib $(printf -- '--target %s ' $TARGETS) -- -Dwarnings
+      - run: cargo doc --no-deps
+
+  linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - name: Install the display servers, and the libraries to link or load
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb x11-xkb-utils weston \
+            pkgconf libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcursor1 libxi6 libxkbcommon0 libxkbcommon-x11-0
+      - run: cargo test
+      - run: scripts/window-tests.sh x11
+      - run: scripts/window-tests.sh x11-wire
+      - run: scripts/window-tests.sh wayland
+      - name: Reduced feature sets
+        run: |
+          for features in "" kms x11 x11-dlopen wayland wayland-dlopen; do
+            echo "== features: $features"
+            cargo clippy --lib --no-default-features --features "$features" -- -Dwarnings
+            cargo test --lib --no-default-features --features "$features"
+          done
+
+  # Draws in a real window too, but does not look at what it shows.
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - run: cargo clippy --all-targets -- -Dwarnings
+      - run: cargo test
+        env:
+          PIXEL_SURFACE_WINDOW_TEST: native
