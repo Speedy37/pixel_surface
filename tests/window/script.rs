@@ -77,6 +77,9 @@ impl Random {
 
 struct App {
     transparent: bool,
+    /// Behind the transparent window.
+    #[cfg(windows)]
+    backdrop: Option<Rc<Window>>,
     window: Option<Rc<Window>>,
 }
 
@@ -88,7 +91,13 @@ impl ApplicationHandler for App {
             .with_transparent(self.transparent)
             .with_inner_size(PhysicalSize::new(400, 300));
         #[cfg(windows)]
-        let attributes = on_screen(attributes, self.transparent);
+        let attributes = {
+            if self.transparent {
+                let backdrop = on_screen(attributes.clone().with_transparent(false), false);
+                self.backdrop = Some(Rc::new(event_loop.create_window(backdrop).unwrap()));
+            }
+            on_screen(attributes, self.transparent)
+        };
         #[cfg(target_os = "macos")]
         let attributes = attributes.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
         self.window = Some(Rc::new(event_loop.create_window(attributes).unwrap()));
@@ -236,6 +245,80 @@ impl Test {
     }
 }
 
+#[cfg(windows)]
+impl Test {
+    /// Pixels of several opacities, over a window of one color.
+    fn check_blending(&mut self, backdrop: Rc<Window>) {
+        const BEHIND: Color = [200, 100, 40];
+        let Image { width, height, .. } = self.image;
+
+        let PhysicalSize {
+            width: behind_width,
+            height: behind_height,
+        } = backdrop.inner_size();
+        let mut behind = Surface::new(backdrop, Alpha::Opaque).unwrap();
+        behind.resize(behind_width, behind_height).unwrap();
+        let mut frame = behind.begin().unwrap().unwrap();
+        let [r, g, b] = BEHIND;
+        let color = frame.format().pack(r, g, b, 0xff);
+        frame.pixels_mut().fill(color);
+        frame.present(Region::ALL).unwrap();
+
+        // Columns of increasing opacity, up to opaque, of a color that changes with the rows.
+        let pixel = |x: u32, y: u32| {
+            let a = x * 8 / width * 255 / 7;
+            let premultiplied = |channel: u32| (channel * a / 255) as u8;
+            let row = y * 4 / height;
+            let color = [255 - row * 80, row * 80, 130].map(premultiplied);
+            (color, a as u8)
+        };
+        let mut frame = self.surface().begin().unwrap().unwrap();
+        let format = frame.format();
+        for (y, row) in (0..).zip(frame.rows_mut(Rect::new(0, 0, width, height))) {
+            for (x, shown) in (0..).zip(row) {
+                let ([r, g, b], a) = pixel(x, y);
+                *shown = format.pack(r, g, b, a);
+            }
+        }
+        frame.present(Region::ALL).unwrap();
+
+        let expected: Vec<Color> = (0..width * height)
+            .map(|i| {
+                let (color, a) = pixel(i % width, i / width);
+                let through = |channel: usize| {
+                    let behind = u32::from(BEHIND[channel]) * (255 - u32::from(a));
+                    (u32::from(color[channel]) + (behind + 127) / 255) as u8
+                };
+                [through(0), through(1), through(2)]
+            })
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.pump();
+            let shown = capture::capture(&self.window, width, height).unwrap();
+            // DWM may round otherwise.
+            let wrong = (0..)
+                .zip(shown.iter().zip(&expected))
+                .find(|(_, (a, b))| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 2));
+            let Some((i, (first, wanted))) = wrong else {
+                save("blending", width, height, &shown);
+                println!("blending: ok");
+                return;
+            };
+            if Instant::now() >= deadline {
+                save("blending wrong", width, height, &shown);
+                save("blending expected", width, height, &expected);
+                panic!(
+                    "blending: {first:?} instead of {wanted:?} at {},{}",
+                    i % width,
+                    i / width
+                );
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// `stretched` when a surface smaller than the window fills it.
 pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
     let transparent = platform == "native-transparent";
@@ -246,6 +329,8 @@ pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
     };
     let mut app = App {
         transparent,
+        #[cfg(windows)]
+        backdrop: None,
         window: None,
     };
     // Until the server gave the window its size, and shows it.
@@ -342,4 +427,9 @@ pub fn run(platform: &str, mut event_loop: EventLoop<()>, stretched: bool) {
         test.show(damage);
     }
     test.check("new surfaces");
+
+    #[cfg(windows)]
+    if let Some(backdrop) = test.app.backdrop.clone() {
+        test.check_blending(backdrop);
+    }
 }

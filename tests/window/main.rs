@@ -26,6 +26,12 @@ fn main() {
     };
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            // On the page of the run, where the log needs an account.
+            std::panic::set_hook(Box::new(|info| {
+                println!("::error::{}", info.to_string().replace('\n', "%0A"));
+            }));
+        }
         let platform = platform.to_str().expect("a platform name");
         let event_loop = winit::event_loop::EventLoop::new().unwrap();
         script::run(platform, event_loop, false);
