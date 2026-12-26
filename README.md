@@ -58,22 +58,28 @@ frame.present(damage)?;
 
 ## Platforms
 
-| Platform | How the frame is shown | Fallback | Tested |
+| Platform | How the frame is shown | Fallback | CI |
 |---|---|---|---|
-| X11 | MIT-SHM segment passed by fd, copied by the server | `PutImage` over the socket | yes |
-| Wayland | `wl_shm` buffers, `damage_buffer` | full damage before `wl_surface` v4 | yes |
-| Win32 | DIB section, `BitBlt` of the damage | | builds |
-| Win32 transparent, WinRT | `CompositionDrawingSurface`, the damage uploaded with D3D11 | WARP without GPU | builds |
-| macOS, iOS | `IOSurface` as the contents of a `CALayer`, no copy | | builds |
-| Android | `ASurfaceControl` + `AHardwareBuffer` (API 29), no copy | a copy of the damage to `ANativeWindow_lock` | builds |
+| X11 | MIT-SHM segment passed by fd, copied by the server | `PutImage` over the socket | e2e |
+| Wayland | `wl_shm` buffers, `damage_buffer` | full damage before `wl_surface` v4 | e2e |
+| Win32 | DIB section, `BitBlt` of the damage | | e2e |
+| Win32 transparent, WinRT | `CompositionDrawingSurface`, the damage uploaded with D3D11 | WARP without GPU | e2e, blending too |
+| macOS | `IOSurface` as the contents of a `CALayer`, no copy | | runs, image not compared |
+| iOS | as macOS | | builds |
+| Android | `ASurfaceControl` + `AHardwareBuffer` (API 29), no copy | a copy of the damage to `ANativeWindow_lock` | e2e, both, in an emulator (Android 15 and 8.1) |
 | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | legacy page flip, `drmModeDirtyFB` | builds |
 | Web | `putImageData` of the damage, viewing the wasm memory | a copy with threads | builds |
 | Redox | the mapped pixels of the Orbital window | a copy while it resizes | builds |
 
 "Builds" means checked by the compiler and clippy for that target, not run yet: reports are welcome.
 
-`scripts/window-tests.sh` draws in a window under Xvfb and Weston, without showing anything, and
-compares what they display to the expected image.
+"e2e" means that the CI draws in a window on that platform, and compares what the system displays to
+the expected image. Blending with what is behind a transparent window is only compared on Windows.
+
+- `scripts/window-tests.sh` runs this test under Xvfb and Weston, without showing anything.
+- `cargo test --test window` runs it on Windows and macOS, with `PIXEL_SURFACE_WINDOW_TEST` set to
+  `native` or `native-transparent`.
+- `scripts/android_window_test.py` runs it on an Android device, or in an emulator.
 
 ## Platform notes
 
