@@ -180,7 +180,9 @@ impl Test {
     /// Returns what it shows, `None` when that can't be known.
     async fn compare(&mut self, step: &str) -> Option<Vec<Color>> {
         let Image { width, height, .. } = self.image;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // iOS shows notifications over the app for a while.
+        let patience = if cfg!(target_os = "ios") { 30 } else { 5 };
+        let deadline = Instant::now() + Duration::from_secs(patience);
         loop {
             self.system.pump();
             let shown = system::shown(&self.window, width, height).await?;
@@ -312,12 +314,7 @@ pub async fn run(system: System, window: Window, alpha: Alpha, stretched: bool) 
         random: Random(1),
         // The GPU that stretches also mixes a trace of the next pixel, even at the same size.
         // At most 1/256 of it, across then down, and the rounding.
-        // The screen of an iPhone has more colors: the capture is converted back.
-        tolerance: if stretched || cfg!(target_os = "ios") {
-            3
-        } else {
-            0
-        },
+        tolerance: if stretched { 3 } else { 0 },
         frames: 0,
     };
 

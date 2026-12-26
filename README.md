@@ -68,7 +68,7 @@ frame.present(damage)?;
 | Win32 transparent, WinRT | `CompositionDrawingSurface`, `UpdateSubresource` of D3D11 | the damage, to a texture | e2e, blending too |
 | - without GPU | the same, with WARP | the damage, to a texture | builds |
 | macOS | `IOSurface` as the contents of a `CALayer` | nothing | e2e |
-| iOS | as macOS | nothing | builds |
+| iOS | as macOS | nothing | e2e, in the simulator |
 | Android | `ASurfaceControl` + `AHardwareBuffer` | nothing | e2e, in an emulator (Android 15) |
 | - before Android 10 | `ANativeWindow_lock` | the damage, or more if the system asks | e2e, in an emulator (Android 8.1) |
 | Linux without display server | KMS atomic flip of dumb buffers, `FB_DAMAGE_CLIPS`, paced at the refresh rate | nothing | builds |
@@ -94,6 +94,7 @@ the expected image. Blending with what is behind a transparent window is only co
   `native` or `native-transparent`. On macOS, it only compares the image in the CI, as the profile of
   another screen may change the colors.
 - `scripts/android_window_test.py` runs it on an Android device, or in an emulator.
+- `scripts/ios_window_test.py` runs it in the iOS simulator, on a Mac.
 - `scripts/web_window_test.py` runs it in Chrome and Firefox, on a canvas and an `OffscreenCanvas`.
 
 ## Platform notes
